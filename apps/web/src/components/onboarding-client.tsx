@@ -251,6 +251,9 @@ export function OnboardingClient() {
       if (!list(form.goals).length || !list(form.preferredPlatforms).length) {
         throw new Error("Add at least one business goal and one preferred platform to continue.");
       }
+      if (!selectedLogoId) {
+        throw new Error("Upload and select a brand logo to save the Brand Kit.");
+      }
       if (!list(form.brandColors).length || list(form.brandColors).some((color) => !/^#[0-9a-f]{6}$/i.test(color))) {
         throw new Error("Enter at least one valid brand color in #RRGGBB format.");
       }
@@ -326,8 +329,8 @@ export function OnboardingClient() {
               <span>01</span><div><h2>Business & audience</h2><p>Help us understand your offer and who it serves.</p></div>
             </div>
             <div className="field-grid">
-              <label>Business or brand name<input required minLength={2} maxLength={120} value={brandName} onChange={(event) => setBrandName(event.target.value)} placeholder="The name customers know you by" /></label>
-              <label>Industry<input required value={form.industry} onChange={(event) => updateField("industry", event.target.value)} placeholder="e.g. Hospitality" /></label>
+              <label><span>Business or brand name <span className="brand-kit-required-mark" aria-hidden="true">*</span></span><input required minLength={2} maxLength={120} value={brandName} onChange={(event) => setBrandName(event.target.value)} placeholder="The name customers know you by" /></label>
+              <label><span>Industry <span className="brand-kit-required-mark" aria-hidden="true">*</span></span><input required value={form.industry} onChange={(event) => updateField("industry", event.target.value)} placeholder="e.g. Hospitality" /></label>
               <label>Sub-industry<input value={form.subIndustry} onChange={(event) => updateField("subIndustry", event.target.value)} placeholder="e.g. Boutique hotels" /></label>
               <label>Business model<input value={form.businessModel} onChange={(event) => updateField("businessModel", event.target.value)} placeholder="e.g. Direct-to-consumer, subscription, local service" /></label>
               <label>City<input value={form.city} onChange={(event) => updateField("city", event.target.value)} placeholder="e.g. Jaipur" /></label>
@@ -374,11 +377,11 @@ export function OnboardingClient() {
                   </div>}
                 </div>
               </div>
-              <label>What do you sell or offer?<textarea required value={form.products} onChange={(event) => updateField("products", event.target.value)} rows={3} placeholder="Products, services and what makes them useful" /></label>
-              <label>Who is your audience?<textarea required value={form.audience} onChange={(event) => updateField("audience", event.target.value)} rows={3} placeholder="The people you want to reach" /></label>
+              <label><span>What do you sell or offer? <span className="brand-kit-required-mark" aria-hidden="true">*</span></span><textarea required value={form.products} onChange={(event) => updateField("products", event.target.value)} rows={3} placeholder="Products, services and what makes them useful" /></label>
+              <label><span>Who is your audience? <span className="brand-kit-required-mark" aria-hidden="true">*</span></span><textarea required value={form.audience} onChange={(event) => updateField("audience", event.target.value)} rows={3} placeholder="The people you want to reach" /></label>
               <label>Offers & unique strengths<textarea value={form.offers} onChange={(event) => updateField("offers", event.target.value)} rows={3} placeholder="Offers, differentiators or proof points" /></label>
               <label>Brand description<textarea value={form.description} onChange={(event) => updateField("description", event.target.value)} rows={3} placeholder="A short introduction to your brand" /></label>
-              <label>Tone of voice<input required value={form.tone} onChange={(event) => updateField("tone", event.target.value)} placeholder="e.g. Warm, assured and premium" /></label>
+              <label><span>Tone of voice <span className="brand-kit-required-mark" aria-hidden="true">*</span></span><input required value={form.tone} onChange={(event) => updateField("tone", event.target.value)} placeholder="e.g. Warm, assured and premium" /></label>
               <label>Brand voice rules<textarea value={form.brandVoiceRules} onChange={(event) => updateField("brandVoiceRules", event.target.value)} rows={2} placeholder="Guidance for the AI, e.g. plain language, avoid jargon" /></label>
               <label className="brand-banned-words-field">Banned words<textarea value={form.bannedWords} onChange={(event) => updateField("bannedWords", event.target.value)} rows={2} placeholder="Words or phrases to avoid, comma-separated" /></label>
             </div>
@@ -390,8 +393,8 @@ export function OnboardingClient() {
             <div className="field-grid">
               <label>Languages<input value={form.languages} onChange={(event) => updateField("languages", event.target.value)} placeholder="e.g. English, Hindi" /></label>
               <label>Competitors<input value={form.competitors} onChange={(event) => updateField("competitors", event.target.value)} placeholder="Optional, comma separated" /></label>
-              <label>Goals<input required value={form.goals} onChange={(event) => updateField("goals", event.target.value)} placeholder="e.g. Awareness, enquiries" /></label>
-              <label>Preferred platforms<input value={form.preferredPlatforms} onChange={(event) => updateField("preferredPlatforms", event.target.value)} placeholder="Optional, e.g. Instagram, LinkedIn" /></label>
+              <label><span>Goals <span className="brand-kit-required-mark" aria-hidden="true">*</span></span><input required value={form.goals} onChange={(event) => updateField("goals", event.target.value)} placeholder="e.g. Awareness, enquiries" /></label>
+              <label><span>Preferred platforms <span className="brand-kit-required-mark" aria-hidden="true">*</span></span><input required value={form.preferredPlatforms} onChange={(event) => updateField("preferredPlatforms", event.target.value)} placeholder="e.g. Instagram, LinkedIn" /></label>
               <label>Publishing time zone<CompactSelect aria-label="Publishing time zone" value={timezone} onChange={(event) => setTimezone(event.target.value)}>{["UTC", ...Intl.supportedValuesOf("timeZone").filter((zone) => zone !== "UTC")].map((zone) => <option key={zone} value={zone}>{zone.replaceAll("_", " ")}</option>)}</CompactSelect></label>
             </div>
             <label className="autopilot-toggle">
@@ -413,7 +416,7 @@ export function OnboardingClient() {
             </div>
             <div className="field-grid brand-visual-grid">
               <div className="brand-kit-logo-field">
-                <span className="brand-kit-field-title">Brand logo</span>
+                <span className="brand-kit-field-title">Brand logo <span className="brand-kit-required-mark" aria-hidden="true">*</span></span>
                 <input aria-label="Upload brand logo" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml,.svg" disabled={uploadingLogo || workspaceCanWrite !== true} onChange={(event) => void uploadLogo(event)} />
                 {workspaceCanWrite !== true && (
                   <p className="profile-readonly-notice" role="status">
@@ -443,11 +446,11 @@ export function OnboardingClient() {
                 ))}
               </div>
               <label className="brand-kit-color-field">
-                <span className="brand-kit-field-title">Brand colors</span>
+                <span className="brand-kit-field-title">Brand colors <span className="brand-kit-required-mark" aria-hidden="true">*</span></span>
                 <input required value={form.brandColors} onChange={(event) => updateField("brandColors", event.target.value)} placeholder="#253746, #A8CBE5, #F8F5F0" />
               </label>
               <label className="brand-kit-font-field">
-                <span className="brand-kit-field-title">Fonts</span>
+                <span className="brand-kit-field-title">Fonts <span className="brand-kit-required-mark" aria-hidden="true">*</span></span>
                 <input required value={form.fonts} onChange={(event) => updateField("fonts", event.target.value)} />
               </label>
             </div>

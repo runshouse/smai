@@ -71,6 +71,14 @@ async function fetchPexelsImageDataUrls(query: string, count: number, format: st
   }
 }
 
+async function mapWithConcurrency<T, R>(items: T[], concurrency: number, task: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  for (let index = 0; index < items.length; index += concurrency) {
+    results.push(...await Promise.all(items.slice(index, index + concurrency).map((item, offset) => task(item, index + offset))));
+  }
+  return results;
+}
+
 function normalizeGraphicText(value: string | undefined, fallback: string, limit: number) {
   const text = value?.trim().replace(/\s+/g, " ") || fallback.trim().replace(/\s+/g, " ");
   if (text.length <= limit) return text;
@@ -454,6 +462,7 @@ router.post("/generate", requireWritableWorkspace, async (req, res, next) => {
     }
 
     const designWarnings: string[] = [];
+    let carouselArtworkFailed = false;
     const designDocumentsByFormat = new Map<string, DesignDocument[]>();
     const visualBuffersByFormat = new Map<string, Buffer>();
     const aiArtworkFormats = new Set<string>();
@@ -464,6 +473,7 @@ router.post("/generate", requireWritableWorkspace, async (req, res, next) => {
       const template = requestedTemplate ?? preferredTemplates.get(asset.format);
       const templateJson = template && isJsonRecord(template.templateJson) ? template.templateJson : undefined;
       const templateLayout = typeof templateJson?.layout === "string" ? templateJson.layout : undefined;
+      const layouts = selectArtworkLayouts(templateLayout, asset.platformCaptions[0]?.recommendedTemplate, asset.format);
       const photoFirst = isPhotorealisticArtworkRequested(input.idea, brand.profile?.industry ?? "", brand.profile?.products ?? "");
       const artworkProviders = selectArtworkProviders({
         photorealistic: photoFirst,
@@ -484,7 +494,7 @@ router.post("/generate", requireWritableWorkspace, async (req, res, next) => {
         `Campaign direction: ${input.idea.trim() || asset.idea}`,
         `Specific content concept: ${asset.idea}`,
         `Artwork title: ${asset.title}`,
-        "Create only the visual asset. Do not render text, captions, logos, or watermarks into the image; editable branded typography is composed separately.",
+        "Create only the visual asset. Do not add unrequested captions, logos, or watermarks. If the brief asks for visible screen content, signage, or labels, render that requested content as part of the scene; editable branded typography is composed separately.",
       ].filter(Boolean).join("\n\n").slice(0, 2200);
       let visualImage: Buffer | null = null;
       let generatedArtworkProvider: ArtworkGenerationProvider | null = null;
@@ -496,6 +506,7 @@ router.post("/generate", requireWritableWorkspace, async (req, res, next) => {
                 model: env.GROQ_MODEL,
                 prompt,
                 format: imageFormat,
+                layout: layouts[0],
                 brandName: brand.name,
                 brandContext: [brand.profile?.description, brand.profile?.industry, brand.profile?.products, brand.profile?.audience].filter((value): value is string => Boolean(value)),
                 colors: brandColors,
@@ -506,6 +517,7 @@ router.post("/generate", requireWritableWorkspace, async (req, res, next) => {
                 model: env.CLOUDFLARE_IMAGE_MODEL,
                 prompt,
                 format: imageFormat,
+                layout: layouts[0],
                 photoFirst,
                 brandName: brand.name,
                 brandContext: [brand.profile?.description, brand.profile?.industry, brand.profile?.products, brand.profile?.audience].filter((value): value is string => Boolean(value)),
@@ -538,6 +550,10 @@ router.post("/generate", requireWritableWorkspace, async (req, res, next) => {
       }
       if (!visualImage) {
         designWarnings.push(`${asset.title}: AI and stock images were unavailable; a local editable design without a background image was created.`);
+        if (asset.format === "carousel") {
+          carouselArtworkFailed = true;
+          designWarnings.push(`${asset.title}: the carousel was not saved because it requires a distinct image for every slide.`);
+        }
         return;
       }
       if (generatedArtworkProvider === null) {
@@ -549,12 +565,68 @@ router.post("/generate", requireWritableWorkspace, async (req, res, next) => {
         .webp({ quality: 84, effort: 4 })
         .toBuffer();
       visualBuffersByFormat.set(asset.format, imageData);
-      const layouts = selectArtworkLayouts(templateLayout, asset.platformCaptions[0]?.recommendedTemplate, asset.format);
       const copy = designCopyForAsset(asset);
       if (input.templateCopy) {
         copy.headline = normalizeGraphicText(input.templateCopy.headline, copy.headline, 70);
         copy.supportingLine = normalizeGraphicText(input.templateCopy.supportingLine, copy.supportingLine, 110);
         copy.callToAction = normalizeGraphicText(input.templateCopy.callToAction, copy.callToAction, 32);
+      }
+      const carouselPageCount = asset.format === "carousel" ? asset.slides?.length ?? 6 : undefined;
+      let carouselImageData: Buffer[] | undefined;
+      if (carouselPageCount && carouselPageCount > 1) {
+        if (!generatedArtworkProvider) {
+          carouselArtworkFailed = true;
+          designWarnings.push(`${asset.title}: unique AI carousel images are unavailable because no AI artwork provider produced the cover.`);
+          return;
+        }
+        try {
+          carouselImageData = await mapWithConcurrency(copy.sections.slice(1, carouselPageCount), 2, async (section, index) => {
+            const slidePrompt = [
+              prompt,
+              `Create a distinct image for carousel slide ${index + 2} of ${carouselPageCount}.`,
+              `This slide's specific message is "${section.title}": ${section.body}`,
+              "Give this slide a different subject framing and camera composition from the other slides while keeping the same campaign palette and visual world.",
+              "Do not repeat the cover image or depict text.",
+            ].join("\n\n");
+            const slideLayout = ["editorial", "split", "magazine", "spotlight", "framed", "triptych", "grid", "collage", "bold"][index] ?? "editorial";
+            const slidePhotoFirst = isPhotorealisticArtworkRequested(slidePrompt, brand.profile?.industry ?? "", brand.profile?.products ?? "");
+            const slideImage = generatedArtworkProvider === "cloudflare"
+              ? await generateCloudflareArtworkImage({
+                  accountId: env.CLOUDFLARE_ACCOUNT_ID!,
+                  apiToken: env.CLOUDFLARE_API_TOKEN!,
+                  model: env.CLOUDFLARE_IMAGE_MODEL,
+                  prompt: slidePrompt,
+                  format: "carousel",
+                  layout: slideLayout,
+                  photoFirst: slidePhotoFirst,
+                  brandName: brand.name,
+                  brandContext: [brand.profile?.description, brand.profile?.industry, brand.profile?.products, brand.profile?.audience].filter((value): value is string => Boolean(value)),
+                  colors: brandColors,
+                })
+              : (await generateGroqSvgDesign({
+                  apiKey: env.GROQ_API_KEY!,
+                  model: env.GROQ_MODEL,
+                  prompt: slidePrompt,
+                  format: "carousel",
+                  brandName: brand.name,
+                  brandContext: [brand.profile?.description, brand.profile?.industry, brand.profile?.products, brand.profile?.audience].filter((value): value is string => Boolean(value)),
+                  colors: brandColors,
+                })).image;
+            return sharp(slideImage, { limitInputPixels: 25_000_000 })
+              .rotate()
+              .resize({ width: 1600, height: 1600, fit: "inside", withoutEnlargement: true })
+              .webp({ quality: 84, effort: 4 })
+              .toBuffer();
+          });
+        } catch (error) {
+          carouselArtworkFailed = true;
+          designWarnings.push(`${asset.title}: could not generate a separate AI image for every carousel slide. ${error instanceof Error ? error.message.replace(/[\r\n\t]+/g, " ").slice(0, 180) : "Retry the design."}`);
+          console.error("Could not generate distinct AI images for every carousel slide.", {
+            provider: generatedArtworkProvider,
+            detail: error instanceof Error ? error.message.slice(0, 240) : "Unknown artwork provider error",
+          });
+          return;
+        }
       }
       const documents = layouts.map((layout, variant) => createAiDesignDocument({
         id: `dynamic-${asset.format}-${variant}`,
@@ -562,6 +634,7 @@ router.post("/generate", requireWritableWorkspace, async (req, res, next) => {
         format: imageFormat,
         layout,
         ...(template && variant === 0 ? { templateId: template.id } : {}),
+        ...(carouselPageCount && carouselImageData ? { carouselPageCount, carouselImageData } : {}),
         brandName: brand.name,
         colors: brandColors,
         fonts: brandFonts,
@@ -586,6 +659,13 @@ router.post("/generate", requireWritableWorkspace, async (req, res, next) => {
       }
       designDocumentsByFormat.set(asset.format, documents);
     }));
+    if (carouselArtworkFailed) {
+      res.status(502).json({
+        error: "Could not create separate AI images for every carousel slide. No content was saved; retry after checking image-generation provider availability.",
+        designWarnings,
+      });
+      return;
+    }
 
     const { visuals: storedVisuals, stored: stagedVisuals } = await storeGeneratedVisuals(
       req.workspace!.id,

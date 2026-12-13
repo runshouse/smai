@@ -235,7 +235,7 @@ router.get("/instagram-media/:targetId", async (req, res, next) => {
       return;
     }
     const match = /^data:image\/svg\+xml;charset=utf-8,(.+)$/s.exec(media);
-    if (!match?.[1] || match[1].length > 2_000_000) {
+    if (!match?.[1] || match[1].length > 16_000_000) {
       res.status(415).json({ error: "Instagram publishing needs a supported image preview." });
       return;
     }

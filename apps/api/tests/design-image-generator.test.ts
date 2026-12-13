@@ -20,9 +20,15 @@ test("image-art prompts preserve user direction and include explicit platform ic
     colors: ["#243B72", "#20A4F3"],
   });
   assert.match(prompt, /sculpted rocket with a glowing Instagram icon/);
-  assert.match(prompt, /Include recognizable logos, social platform marks, or specific symbols only when the user explicitly asks/);
-  assert.match(prompt, /creative services/);
-  assert.match(prompt, /photorealistic commercial photography, not an illustration/);
+  assert.match(prompt, /depict these exactly as the main focal point/);
+  assert.doesNotMatch(prompt, /brand profile/);
+  assert.match(prompt, /Do not substitute a generic product shot/);
+  assert.match(prompt, /Do not add unrequested words, logos, or watermarks/);
+  assert.match(prompt, /If the brief asks for visible screen content, signage, or labels/);
+  assert.doesNotMatch(prompt, /creative services/);
+  assert.match(prompt, /Create a believable real-world commercial photograph/);
+  assert.match(prompt, /Do not tint the photograph with brand colors/);
+  assert.doesNotMatch(prompt, /#243B72|#20A4F3|Visual composition/);
 });
 
 test("prompt-led artwork generation sends the brief directly to the image model without a layout preset", async () => {
@@ -40,6 +46,7 @@ test("prompt-led artwork generation sends the brief directly to the image model 
       model: "@cf/test/image",
       prompt: "A ceramic bowl of steaming ramen with crisp seaweed and soft window light.",
       format: "post",
+      layout: "split",
       brandName: "North Studio",
       colors: ["#243B72", "#20A4F3"],
     });
@@ -47,10 +54,11 @@ test("prompt-led artwork generation sends the brief directly to the image model 
     assert.equal(calls.length, 1);
     assert.match(calls[0]?.url ?? "", /\/ai\/run\/@cf\/test\/image$/);
     assert.match(String(calls[0]?.body.prompt), /ceramic bowl of steaming ramen/);
+    assert.match(String(calls[0]?.body.prompt), /Visual composition: A clear split composition/);
+    assert.match(String(calls[0]?.body.prompt), /1:1 canvas/);
     assert.equal(calls[0]?.body.steps, 4);
     assert.equal("width" in (calls[0]?.body ?? {}), false);
     assert.equal("height" in (calls[0]?.body ?? {}), false);
-    assert.doesNotMatch(String(calls[0]?.body.prompt), /Visual composition:/);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -70,10 +78,11 @@ test("Cloudflare image requests avoid unsupported dimensions and use the support
       model: "@cf/test/image",
       prompt: "A calm team at work",
       format: "linkedin-banner",
+      photoFirst: true,
       brandName: "North Studio",
       colors: ["#243B35"],
     });
-    assert.equal(body?.steps, 4);
+    assert.equal(body?.steps, 8);
     assert.equal("width" in (body ?? {}), false);
     assert.equal("height" in (body ?? {}), false);
   } finally {
@@ -186,6 +195,78 @@ test("image-backed documents preserve brand colors, logo, and selected layout", 
   assert.equal(document.metadata?.layout, "split");
   assert.equal(document.pages[0]?.layers.find((layer) => layer.id.startsWith("brand-logo-"))?.type, "image");
   assert.equal(document.pages[0]?.layers.find((layer) => layer.id === "ai-artwork")?.type, "image");
+  assert.equal(document.pages[0]?.layers.find((layer) => layer.id === "brand-name"), undefined);
+  assert.equal(document.pages[0]?.layers.find((layer) => layer.id.startsWith("brand-logo-"))?.x, document.pages[0]!.width * 0.06);
+});
+
+test("split layouts use a light copy surface and readable text for dark brand palettes", () => {
+  const document = createAiDesignDocument({
+    id: "dark-palette-split",
+    title: "A story worth sharing",
+    format: "flyer",
+    layout: "split",
+    brandName: "Juniper House",
+    colors: ["#D51F1F", "#F2C000", "#164A3A"],
+    fonts: [],
+    imageData: Buffer.from("compressed-art-fixture"),
+    copy,
+    prompt: "A photorealistic shop owner at work",
+    model: "test-image-model",
+  });
+  const page = document.pages[0]!;
+  const headline = page.layers.find((layer) => layer.id === "headline");
+  const callToAction = page.layers.find((layer) => layer.id === "call-to-action");
+  assert.equal(page.background.color, "#F5F3EE");
+  assert.equal(headline?.type, "text");
+  assert.equal(headline?.color, "#D51F1F");
+  assert.equal(callToAction?.type, "text");
+  assert.equal(callToAction?.color, "#172531");
+});
+
+test("AI carousel has the requested page count, separate images, varied layouts, and a top-left logo", () => {
+  const carouselImages = Array.from({ length: 5 }, (_, index) => Buffer.from(`slide-image-${index + 1}`));
+  const document = createAiDesignDocument({
+    id: "ai-carousel-1",
+    title: "A fresh table",
+    format: "carousel",
+    carouselPageCount: 6,
+    carouselImageData: carouselImages,
+    layout: "editorial",
+    brandName: "Juniper House",
+    colors: ["#3E563C", "#C39A56", "#F5F1E8"],
+    fonts: ["Cormorant Garamond", "Inter"],
+    imageData: Buffer.from("cover-image"),
+    copy,
+    prompt: "A seasonal restaurant campaign",
+    model: "test-image-model",
+    logoSrc: "data:image/png;base64,logo",
+  });
+  assert.equal(document.pages.length, 6);
+  const images = document.pages.map((page) => page.layers.find((layer) => layer.type === "image" && layer.id !== undefined && !layer.id.startsWith("brand-logo-")));
+  assert.equal(new Set(images.map((layer) => layer?.type === "image" ? layer.src : "")).size, 6);
+  assert.equal(new Set(images.map((layer) => layer?.type === "image" ? `${layer.x},${layer.y},${layer.width},${layer.height}` : "")).size, 6);
+  for (const page of document.pages) {
+    assert.equal(page.layers.some((layer) => layer.type === "text" && /brand/i.test(layer.id)), false);
+    const logo = page.layers.find((layer) => layer.type === "image" && layer.id.startsWith("brand-logo-"));
+    assert.equal(logo?.x, page.width * 0.06);
+    assert.equal(logo?.y, page.height * 0.03);
+  }
+});
+
+test("AI carousel generation refuses to duplicate one image across slides", () => {
+  assert.throws(() => createAiDesignDocument({
+    id: "incomplete-carousel",
+    title: "A fresh table",
+    format: "carousel",
+    carouselPageCount: 6,
+    brandName: "Juniper House",
+    colors: [],
+    fonts: [],
+    imageData: Buffer.from("cover-image"),
+    copy,
+    prompt: "A seasonal restaurant campaign",
+    model: "test-image-model",
+  }), /Every carousel slide needs its own generated image/);
 });
 
 test("Cloudflare reference artwork uses image-to-image and returns validated editable copy", async () => {
@@ -258,7 +339,7 @@ test("Cloudflare artwork copy is normalized when model text exceeds schema limit
       model: "@cf/black-forest-labs/flux-1-schnell",
       textModel: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
       prompt: "A warm restaurant launch poster",
-      format: "flyer",
+      format: "carousel",
       brandName: "Juniper House",
       colors: ["#253746"],
     });
@@ -270,6 +351,186 @@ test("Cloudflare artwork copy is normalized when model text exceeds schema limit
     assert.equal(generated.copy.sections[0]?.body.length, 220);
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test("Cloudflare flyer artwork accepts common copy aliases without requiring unused sections", async () => {
+  const originalFetch = globalThis.fetch;
+  const copyWithoutSections = {
+    copy: {
+      headline: " ",
+      title: "A thoughtful campaign",
+      supportingLine: "",
+      subtitle: "A clear message made for your audience.",
+      callToAction: "",
+      cta: "DISCOVER MORE",
+    },
+  };
+  const prompt = "A busy shop owner at a small counter smiling at her phone, which shows a neat week of colorful social media posts. Bright modern style, purple and blue accents, warm natural light, friendly and confident mood.";
+  let copyRequest: { messages: Array<{ role: string; content: string }> } | undefined;
+  let copyAttempts = 0;
+  globalThis.fetch = async (input, init) => {
+    if (String(input).includes("/ai/run/")) {
+      return new Response(JSON.stringify({ success: true, result: { image: Buffer.from("image-fixture").toString("base64") } }), { status: 200 });
+    }
+    copyAttempts += 1;
+    copyRequest = JSON.parse(String(init?.body)) as typeof copyRequest;
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(copyWithoutSections) } }] }), { status: 200 });
+  };
+
+  try {
+    const generated = await generateCloudflareImageDesign({
+      accountId: "a".repeat(32),
+      apiToken: "cf-test-token",
+      model: "@cf/black-forest-labs/flux-1-schnell",
+      textModel: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      prompt,
+      format: "flyer",
+      brandName: "Juniper House",
+      brandContext: ["Freshly prepared meals, authentic taste, quality ingredients"],
+      colors: ["#253746"],
+    });
+    assert.equal(generated.copy.headline, copyWithoutSections.copy.title);
+    assert.equal(generated.copy.supportingLine, copyWithoutSections.copy.subtitle);
+    assert.equal(generated.copy.callToAction, copyWithoutSections.copy.cta);
+    assert.deepEqual(generated.copy.sections, []);
+    assert.equal(copyAttempts, 1);
+    assert.match(copyRequest?.messages[0]?.content ?? "", /Do not invent products, offers, or factual claims/);
+    assert.match(copyRequest?.messages[1]?.content ?? "", new RegExp(prompt.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.doesNotMatch(copyRequest?.messages[1]?.content ?? "", /Freshly prepared meals/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Cloudflare artwork generation refuses incomplete copy after one correction attempt", async () => {
+  const originalFetch = globalThis.fetch;
+  let copyAttempts = 0;
+  const incompleteCopy = {
+    headline: "A thoughtful campaign",
+    supportingLine: "A clear message made for your audience.",
+    callToAction: "DISCOVER MORE",
+  };
+  globalThis.fetch = async (input) => {
+    if (String(input).includes("/ai/run/")) {
+      return new Response(JSON.stringify({ success: true, result: { image: Buffer.from("image-fixture").toString("base64") } }), { status: 200 });
+    }
+    copyAttempts += 1;
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(incompleteCopy) } }] }), { status: 200 });
+  };
+
+  try {
+    await assert.rejects(generateCloudflareImageDesign({
+      accountId: "a".repeat(32),
+      apiToken: "cf-test-token",
+      model: "@cf/black-forest-labs/flux-1-schnell",
+      textModel: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      prompt: "A restaurant carousel about fresh ingredients",
+      format: "carousel",
+      brandName: "Juniper House",
+      colors: ["#253746"],
+    }), (error: unknown) => error instanceof Error &&
+      error.cause instanceof Error &&
+      /must return six specific content sections/.test(error.cause.message));
+    assert.equal(copyAttempts, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Cloudflare artwork generation retries incomplete copy without regenerating the image", async () => {
+  const originalFetch = globalThis.fetch;
+  let imageAttempts = 0;
+  let copyAttempts = 0;
+  const expectedCopy = {
+    headline: "A thoughtful campaign",
+    supportingLine: "A clear message made for your audience.",
+    callToAction: "DISCOVER MORE",
+    sections: copy.sections,
+  };
+  globalThis.fetch = async (input, init) => {
+    if (String(input).includes("/ai/run/")) {
+      imageAttempts += 1;
+      return new Response(JSON.stringify({ success: true, result: { image: Buffer.from("image-fixture").toString("base64") } }), { status: 200 });
+    }
+    copyAttempts += 1;
+    const body = JSON.parse(String(init?.body)) as { messages: Array<{ role: string; content: string }> };
+    if (copyAttempts === 2) {
+      assert.equal(body.messages.at(-1)?.role, "user");
+      assert.match(body.messages.at(-1)?.content ?? "", /Correct it/);
+      assert.match(body.messages.at(-1)?.content ?? "", /non-empty string/);
+      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(expectedCopy) } }] }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({
+      headline: " ",
+      supportingLine: "A clear message made for your audience.",
+      callToAction: "DISCOVER MORE",
+    }) } }] }), { status: 200 });
+  };
+
+  try {
+    const generated = await generateCloudflareImageDesign({
+      accountId: "a".repeat(32),
+      apiToken: "cf-test-token",
+      model: "@cf/black-forest-labs/flux-1-schnell",
+      textModel: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      prompt: "A restaurant carousel about fresh ingredients",
+      format: "carousel",
+      brandName: "Juniper House",
+      colors: ["#253746"],
+    });
+    assert.equal(generated.copy.headline, expectedCopy.headline);
+    assert.equal(imageAttempts, 1);
+    assert.equal(copyAttempts, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Cloudflare artwork uses editable fallback copy when the correction still leaves the headline blank", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalWarn = console.warn;
+  let imageAttempts = 0;
+  let copyAttempts = 0;
+  const warnings: unknown[][] = [];
+  console.warn = (...args) => warnings.push(args);
+  globalThis.fetch = async (input, init) => {
+    if (String(input).includes("/ai/run/")) {
+      imageAttempts += 1;
+      return new Response(JSON.stringify({ success: true, result: { image: Buffer.from("image-fixture").toString("base64") } }), { status: 200 });
+    }
+    copyAttempts += 1;
+    const body = JSON.parse(String(init?.body)) as { messages: Array<{ role: string; content: string }> };
+    if (copyAttempts === 2) {
+      assert.match(body.messages.at(-1)?.content ?? "", /non-empty string/);
+    }
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({
+      headline: "",
+      supportingLine: "A clear message made for your audience.",
+      callToAction: "DISCOVER MORE",
+    }) } }] }), { status: 200 });
+  };
+
+  try {
+    const generated = await generateCloudflareImageDesign({
+      accountId: "a".repeat(32),
+      apiToken: "cf-test-token",
+      model: "@cf/black-forest-labs/flux-1-schnell",
+      textModel: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      prompt: "A busy shop owner planning a week of social media posts",
+      format: "flyer",
+      brandName: "Juniper House",
+      colors: ["#253746"],
+    });
+    assert.equal(generated.copy.headline, "A story worth sharing");
+    assert.equal(generated.copy.supportingLine, "A clear message made for your audience.");
+    assert.equal(generated.copy.callToAction, "DISCOVER MORE");
+    assert.equal(imageAttempts, 1);
+    assert.equal(copyAttempts, 2);
+    assert.equal(warnings.length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    console.warn = originalWarn;
   }
 });
 

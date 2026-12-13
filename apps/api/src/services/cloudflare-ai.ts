@@ -22,6 +22,22 @@ function modelPath(model: string) {
   }).join("/");
 }
 
+function getCloudflareErrorMessage(payload: unknown) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return undefined;
+  const record = payload as Record<string, unknown>;
+  const messages = Array.isArray(record.errors)
+    ? record.errors.flatMap((item) =>
+        item && typeof item === "object" && !Array.isArray(item) &&
+        "message" in item && typeof item.message === "string"
+          ? [item.message]
+          : [],
+      )
+    : [];
+  if (typeof record.error === "string") messages.push(record.error);
+  if (typeof record.message === "string") messages.push(record.message);
+  return messages.length ? [...new Set(messages)].join("; ").slice(0, 320) : undefined;
+}
+
 async function postCloudflareAi<T>(input: {
   accountId: string;
   apiToken: string;
@@ -48,7 +64,23 @@ async function postCloudflareAi<T>(input: {
   }
 
   if (!response.ok) {
-    throw new CloudflareAiError(response.status, `Cloudflare Workers AI returned HTTP ${response.status}.`);
+    const body = await response.text();
+    let payload: unknown;
+    try {
+      payload = JSON.parse(body);
+    } catch {
+      payload = undefined;
+    }
+    const rawDetail = getCloudflareErrorMessage(payload);
+    const detail = rawDetail
+      ?.replace(input.apiToken ? input.apiToken : "\u0000", "[redacted]")
+      .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
+      .replace(/[\r\n\t]+/g, " ");
+    const operation = input.path.startsWith("run/") ? "image model" : "chat model";
+    throw new CloudflareAiError(
+      response.status,
+      `Cloudflare Workers AI ${operation} returned HTTP ${response.status}${detail ? `: ${detail}` : "."}`,
+    );
   }
 
   try {

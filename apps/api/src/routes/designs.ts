@@ -9,7 +9,7 @@ import { cloudflareAiConfigured, env } from "../env.js";
 import { prisma } from "../db.js";
 import { requireAuth, requireCompleteBrandProfile, requireWritableWorkspace, requireWorkspace } from "../middleware/auth.js";
 import { recordDesignVersion } from "../services/content-version-history.js";
-import { createAiDesignDocument, generateCloudflareImageDesign, generateGroqSvgDesign, imageDesignFormats, isPhotorealisticArtworkRequested, selectArtworkProvider } from "../services/design-image-generator.js";
+import { createAiDesignDocument, generateCloudflareArtworkImage, generateCloudflareImageDesign, generateGroqSvgDesign, imageDesignFormats, isPhotorealisticArtworkRequested, selectArtworkProvider } from "../services/design-image-generator.js";
 import { recordGeneratedContentVersion } from "../services/content-version-history.js";
 import { getAiGenerationLimit } from "../services/plan-limits.js";
 import { readStoredBytes } from "../services/object-storage.js";
@@ -50,6 +50,22 @@ function stringArray(value: unknown): string[] {
   } catch {
     return [];
   }
+}
+
+function getProviderErrorDetails(error: unknown) {
+  const messages: string[] = [];
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current instanceof Error; depth += 1) {
+    if (current.message) messages.push(current.message);
+    current = current.cause;
+  }
+  return [...new Set(messages)].join(" | ")
+    .replace(env.CLOUDFLARE_API_TOKEN ?? "\u0000", "[redacted]")
+    .replace(env.GROQ_API_KEY ?? "\u0000", "[redacted]")
+    .replace(/Bearer\s+[^\s,;]+/gi, "Bearer [redacted]")
+    .replace(/(api[_-]?token|access[_-]?token|authorization)\s*[=:]\s*[^,\s]+/gi, "$1=[redacted]")
+    .replace(/[\r\n\t]+/g, " ")
+    .slice(0, 360);
 }
 
 async function compactPreviewUrl(designId: string, previewUrl: string | null, maxSourceLength = 1_000_000): Promise<string | null> {
@@ -118,6 +134,14 @@ async function thumbnailFromArtwork(designId: string, image: Buffer): Promise<st
     });
     return null;
   }
+}
+
+async function mapWithConcurrency<T, R>(items: T[], concurrency: number, task: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  for (let index = 0; index < items.length; index += concurrency) {
+    results.push(...await Promise.all(items.slice(index, index + concurrency).map((item, offset) => task(item, index + offset))));
+  }
+  return results;
 }
 
 router.use(requireAuth, requireWorkspace, requireCompleteBrandProfile);
@@ -212,6 +236,7 @@ router.post(
         const commonInput = {
           prompt: input.prompt,
           format: input.format,
+          layout: input.layout,
           brandName: brand.name,
           brandContext: [brand.profile?.description, brand.profile?.industry, brand.profile?.products, brand.profile?.audience, brand.profile?.offers, brand.profile?.tone].filter((value): value is string => Boolean(value)),
           colors: Array.isArray(brand.kit?.colors) ? brand.kit.colors.filter((value): value is string => typeof value === "string") : [],
@@ -236,26 +261,31 @@ router.post(
       } catch (error) {
         const status = error && typeof error === "object" && "status" in error && typeof error.status === "number" ? error.status
           : error && typeof error === "object" && "statusCode" in error && typeof error.statusCode === "number" ? error.statusCode : 502;
-        const rawProviderMessage = error instanceof Error ? error.message : "Unknown image provider error";
-        const safeProviderMessage = rawProviderMessage
-          .replace(env.CLOUDFLARE_API_TOKEN ?? "\u0000", "[redacted]")
-          .replace(env.GROQ_API_KEY ?? "\u0000", "[redacted]")
-          .replace(/[\r\n\t]+/g, " ")
-          .slice(0, 360);
+        const safeProviderMessage = getProviderErrorDetails(error) || "Unknown image provider error";
         const usesGroq = artworkProvider === "groq";
         const providerName = usesGroq ? "Groq" : "Cloudflare Workers AI";
         const providerModel = usesGroq ? env.GROQ_MODEL : input.referenceImage ? env.CLOUDFLARE_REFERENCE_IMAGE_MODEL : env.CLOUDFLARE_IMAGE_MODEL;
         console.error(`${providerName} artwork generation failed`, { status, model: providerModel, detail: safeProviderMessage });
-        const message = status === 429 ? usesGroq
-          ? "Groq returned HTTP 429 for vector artwork. Check the Groq project rate limits and usage quota, then try again."
-          : "Cloudflare Workers AI returned HTTP 429 for artwork generation. Check Workers AI account permissions, model availability, rate limits, and usage."
-          : status === 403 || status === 401 ? `${providerName} denied access for this API token or model. Check account permissions and model availability.`
-            : status === 404 ? `The ${providerName} model "${providerModel}" is unavailable. Check the model configured in apps/api/.env.`
-              : error instanceof Error && error.message.includes("no artwork") ? error.message
-                : error instanceof Error && error.message.includes("could not create this design") ? error.message
-                  : status === 400 || status === 422 ? `${providerName} rejected the artwork request: ${safeProviderMessage}`
+        const incompleteResponse = /returned invalid|returned an empty|omitted|specific content sections|invalid copy json/i.test(safeProviderMessage);
+        const incompleteDetail = safeProviderMessage.split(" | ").slice(1)
+          .find((detail) => /omitted|invalid|specific content sections|invalid section/i.test(detail))
+          ?.replace(/[.\s]+$/, "");
+        const message = status === 429
+          ? usesGroq
+            ? "Groq returned HTTP 429 for vector artwork. Check the Groq project rate limits and usage quota, then try again."
+            : "Cloudflare Workers AI returned HTTP 429 for artwork generation. Check Workers AI account permissions, model availability, rate limits, and usage."
+          : status === 403 || status === 401
+            ? `${providerName} denied access for this API token or model. Check account permissions and model availability.`
+            : status === 404
+              ? `The ${providerName} model "${providerModel}" is unavailable. Check the model configured in apps/api/.env.`
+              : error instanceof Error && (error.message.includes("no artwork") || error.message.includes("could not create this design"))
+                ? error.message
+                : incompleteResponse
+                  ? `${providerName} returned incomplete artwork or copy${incompleteDetail ? `: ${incompleteDetail}` : ""}. No design was saved; retry the request.`
+                  : status === 400 || status === 422
+                    ? `${providerName} rejected the artwork request: ${safeProviderMessage}`
                     : status >= 500 || /fetch failed|timed out|timeout|network|socket/i.test(safeProviderMessage)
-                      ? `${providerName} could not be reached or is temporarily unavailable. Check the API connection and try again.`
+                      ? `${providerName} could not complete the request. The API server may have lost connectivity, timed out, or received a temporary provider error. No design was saved. Check the server’s outbound connection and API logs, then retry.`
                       : `Image generation failed (${status}): ${safeProviderMessage}`;
         res.status(status >= 400 && status < 500 ? status : 502).json({ error: message });
         return;
@@ -266,9 +296,60 @@ router.post(
         .resize({ width: 1600, height: 1600, fit: "inside", withoutEnlargement: true })
         .webp({ quality: 84, effort: 4 })
         .toBuffer();
-      const designId = randomUUID();
-      const title = generated.copy.headline || input.prompt.slice(0, 110);
       const colors = Array.isArray(brand.kit?.colors) ? brand.kit.colors.filter((value): value is string => typeof value === "string") : [];
+      const carouselPageCount = input.format === "carousel" ? 6 : undefined;
+      let carouselImageData: Buffer[] | undefined;
+      if (carouselPageCount) {
+        try {
+          const slideSections = generated.copy.sections.slice(0, carouselPageCount - 1);
+          carouselImageData = await mapWithConcurrency(slideSections, 2, async (section, index) => {
+            const slidePrompt = [
+              input.prompt,
+              `Create a distinct visual for carousel slide ${index + 2} of ${carouselPageCount}.`,
+              `This slide's specific message is "${section.title}": ${section.body}`,
+              "Use a different subject framing and camera composition from the other slides while keeping the same campaign palette and visual world.",
+            ].join("\n\n");
+            const slideLayout = ["editorial", "split", "magazine", "spotlight", "framed"][index] ?? "editorial";
+            const slideImage = artworkProvider === "cloudflare"
+              ? await generateCloudflareArtworkImage({
+                  accountId: env.CLOUDFLARE_ACCOUNT_ID!,
+                  apiToken: env.CLOUDFLARE_API_TOKEN!,
+                  model: env.CLOUDFLARE_IMAGE_MODEL,
+                  prompt: slidePrompt,
+                  format: "carousel",
+                  layout: slideLayout,
+                  photoFirst,
+                  brandName: brand.name,
+                  brandContext: [brand.profile?.description, brand.profile?.industry, brand.profile?.products, brand.profile?.audience].filter((value): value is string => Boolean(value)),
+                  colors,
+                })
+              : (await generateGroqSvgDesign({
+                  apiKey: env.GROQ_API_KEY!,
+                  model: env.GROQ_MODEL,
+                  prompt: slidePrompt,
+                  format: "carousel",
+                  layout: slideLayout,
+                  brandName: brand.name,
+                  brandContext: [brand.profile?.description, brand.profile?.industry, brand.profile?.products, brand.profile?.audience].filter((value): value is string => Boolean(value)),
+                  colors,
+                })).image;
+            return sharp(slideImage, { limitInputPixels: 25_000_000 })
+              .rotate()
+              .resize({ width: 1600, height: 1600, fit: "inside", withoutEnlargement: true })
+              .webp({ quality: 84, effort: 4 })
+              .toBuffer();
+          });
+        } catch (error) {
+          console.error("Could not generate distinct AI images for every carousel slide.", {
+            provider: artworkProvider,
+            detail: error instanceof Error ? error.message.slice(0, 240) : "Unknown artwork provider error",
+          });
+          res.status(502).json({ error: "Could not create a separate AI image for every carousel slide. Try again, or choose another format." });
+          return;
+        }
+      }
+      const layouts = [input.layout, ...["editorial", "split", "magazine", "collage", "spotlight", "framed"].filter((value) => value !== input.layout)].slice(0, 3);
+      const title = generated.copy.headline || input.prompt.slice(0, 110);
       const fonts = Array.isArray(brand.kit?.fonts) ? brand.kit.fonts.filter((value): value is string => typeof value === "string") : [];
       let logoSrc: string | undefined;
       const logoAssetId = brand.kit?.logoUrl?.startsWith("media://") ? brand.kit.logoUrl.slice("media://".length) : "";
@@ -287,24 +368,30 @@ router.post(
           if (logoBytes) logoSrc = `data:${logoAsset.mimeType};base64,${logoBytes.toString("base64")}`;
         }
       }
-      const document = createAiDesignDocument({
-        id: designId,
-        title,
-        format: input.format,
-        layout: input.layout,
-        brandName: brand.name,
-        colors,
-        fonts,
-        imageData,
-        copy: generated.copy,
-        prompt: input.prompt,
-        model: generated.model,
-        provider: artworkProvider,
-        ...(logoSrc ? { logoSrc } : {}),
-      });
-      const previewUrl = renderDesignPageSvg(document, 0);
-      const storedPreviewUrl = await compactPreviewUrl(designId, previewUrl, 16_000_000)
-        ?? await thumbnailFromArtwork(designId, imageData);
+      const designVariants = await Promise.all(layouts.map(async (layout) => {
+        const designId = randomUUID();
+        const designTitle = `${title} · ${layout.replaceAll("-", " ")} design`;
+        const document = createAiDesignDocument({
+          id: designId,
+          title: designTitle,
+          format: input.format,
+          layout,
+          ...(carouselPageCount ? { carouselPageCount, carouselImageData } : {}),
+          brandName: brand.name,
+          colors,
+          fonts,
+          imageData,
+          copy: generated.copy,
+          prompt: input.prompt,
+          model: generated.model,
+          provider: artworkProvider,
+          ...(logoSrc ? { logoSrc } : {}),
+        });
+        const previewUrl = renderDesignPageSvg(document, 0);
+        const storedPreviewUrl = await compactPreviewUrl(designId, previewUrl, 16_000_000)
+          ?? await thumbnailFromArtwork(designId, imageData);
+        return { designId, designTitle, document, previewUrl, storedPreviewUrl, layout };
+      }));
       const generatedContentJson: Prisma.InputJsonObject = {
         format: input.format,
         title,
@@ -343,33 +430,37 @@ router.post(
           workspaceId: req.workspace!.id, generatedContentId: content.id, createdById: req.auth!.userId,
           snapshot: content.contentJson as Prisma.InputJsonValue, note: "AI artwork created",
         });
-        const design = await tx.design.create({
-          data: {
-            id: designId,
-            workspaceId: req.workspace!.id,
-            resellerId: req.workspace!.resellerId,
-            brandId: brand.id,
-            title,
-            designJson: { format: input.format, prompt: input.prompt, generatedContentId: content.id, document } as unknown as Prisma.InputJsonValue,
-            previewUrl: storedPreviewUrl,
-            status: "DRAFT",
-            inGallery: true,
-          },
-          select: { id: true, title: true, status: true, createdAt: true },
-        });
-        await recordDesignVersion(tx, {
-          workspaceId: req.workspace!.id, designId: design.id, createdById: req.auth!.userId,
-          snapshot: { title: design.title, designJson: { format: input.format, prompt: input.prompt, generatedContentId: content.id, document }, previewUrl: storedPreviewUrl, status: design.status },
-          note: "Created with AI artwork",
-        });
+        const designs = [];
+        for (const variant of designVariants) {
+          const design = await tx.design.create({
+            data: {
+              id: variant.designId,
+              workspaceId: req.workspace!.id,
+              resellerId: req.workspace!.resellerId,
+              brandId: brand.id,
+              title: variant.designTitle,
+              designJson: { format: input.format, prompt: input.prompt, generatedContentId: content.id, layout: variant.layout, document: variant.document } as unknown as Prisma.InputJsonValue,
+              previewUrl: variant.storedPreviewUrl,
+              status: "DRAFT",
+              inGallery: true,
+            },
+            select: { id: true, title: true, status: true, createdAt: true },
+          });
+          await recordDesignVersion(tx, {
+            workspaceId: req.workspace!.id, designId: design.id, createdById: req.auth!.userId,
+            snapshot: { title: design.title, designJson: { format: input.format, prompt: input.prompt, generatedContentId: content.id, layout: variant.layout, document: variant.document }, previewUrl: variant.storedPreviewUrl, status: design.status },
+            note: "Created with AI artwork",
+          });
+          designs.push(design);
+        }
         await tx.auditLog.create({
           data: {
             workspaceId: req.workspace!.id, actorId: req.auth!.userId,
-            action: "design.ai_generated", targetType: "design", targetId: design.id,
-            metadata: { format: input.format, model: generated.model, referenceImage: Boolean(input.referenceImage) },
+            action: "design.ai_generated", targetType: "design", targetId: designs[0]!.id,
+            metadata: { format: input.format, model: generated.model, referenceImage: Boolean(input.referenceImage), variantCount: designs.length },
           },
         });
-        return { design, contentId: content.id };
+        return { designs, contentId: content.id };
       });
       if (!saved) {
         if (limit === null) throw new Error("Unrestricted trial artwork generation was incorrectly limited.");
@@ -377,7 +468,16 @@ router.post(
         return;
       }
       res.status(201).json({
-        design: { ...saved.design, contentId: saved.contentId, format: input.format, previewUrl: storedPreviewUrl ?? previewUrl, document },
+        designs: saved.designs.map((design, index) => {
+          const variant = designVariants[index]!;
+          return {
+            ...design,
+            contentId: saved.contentId,
+            format: input.format,
+            previewUrl: variant.storedPreviewUrl ?? variant.previewUrl,
+            document: variant.document,
+          };
+        }),
         usage: { used: usage + 1, limit },
       });
     } catch (error) {

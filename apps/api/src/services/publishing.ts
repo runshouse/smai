@@ -35,7 +35,14 @@ function customerPublishError(error: unknown) {
   const detail = error instanceof Error ? error.message : "";
   if (/expired|reconnect/i.test(detail)) return "The connected account needs attention. Reconnect it in Social Accounts, then retry.";
   if (/unsupported|not supported/i.test(detail)) return "Live publishing is not available for this platform yet.";
-  if (/media|video|image|carousel/i.test(detail)) return "The platform could not accept this media. Check the file format and platform requirements, then retry.";
+  if (/media|video|image|carousel/i.test(detail)) {
+    const safeDetail = detail
+      .replace(/access_token=[^&\s"'<>]+/gi, "access_token=[redacted]")
+      .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
+      .replace(/[\r\n\t]+/g, " ")
+      .slice(0, 240);
+    return `The platform rejected the media: ${safeDetail || "the file format or dimensions are unsupported"}. Check platform requirements, then retry.`;
+  }
   return "The platform could not publish this post. Check the connected account and try again.";
 }
 

@@ -145,6 +145,55 @@ function readiness(campaign: Prisma.JsonObject | Prisma.InputJsonObject, itemCou
 
 router.use(requireAuth, requireWorkspace, requireCompleteBrandProfile);
 
+router.get("/summary", async (req, res, next) => {
+  try {
+    const brandId = req.header("x-brand-id");
+    const plans = await prisma.contentPlan.findMany({
+      where: { workspaceId: req.workspace!.id, ...(brandId ? { brandId } : {}) },
+      orderBy: [{ startsAt: "asc" }, { createdAt: "desc" }],
+      select: { id: true, name: true, startsAt: true, endsAt: true, planJson: true, status: true, updatedAt: true },
+    });
+    const campaigns = plans.flatMap((plan) => {
+      const campaign = campaignFromPlan(plan.planJson);
+      if (!campaign) return [];
+      const items = isJsonObject(plan.planJson) && Array.isArray(plan.planJson.items) ? plan.planJson.items : [];
+      return [{ id: plan.id, name: plan.name, startsAt: plan.startsAt, endsAt: plan.endsAt, status: plan.status, updatedAt: plan.updatedAt, campaign, itemCount: items.length }];
+    });
+    const lifecycle = (campaign: Prisma.JsonObject) => typeof campaign.lifecycle === "string" ? campaign.lifecycle : "PLANNING";
+    const category = (item: (typeof campaigns)[number]) => {
+      const statuses = new Set([item.status, lifecycle(item.campaign)].map((status) => status.toUpperCase()));
+      if (statuses.has("COMPLETED")) return "completed";
+      if (statuses.has("SCHEDULED")) return "scheduled";
+      if (statuses.has("IN_REVIEW") || statuses.has("REVIEW") || statuses.has("PAUSED")) return "attention";
+      if (statuses.has("ACTIVE") || statuses.has("LIVE") || statuses.has("PRODUCTION")) return "active";
+      if (statuses.has("DRAFT") || statuses.has("PLANNING")) return "draft";
+      return "other";
+    };
+    const now = Date.now();
+    const summary = {
+      total: campaigns.length,
+      active: campaigns.filter((item) => category(item) === "active").length,
+      draft: campaigns.filter((item) => category(item) === "draft").length,
+      scheduled: campaigns.filter((item) => category(item) === "scheduled").length,
+      completed: campaigns.filter((item) => category(item) === "completed").length,
+      attention: campaigns.filter((item) => category(item) === "attention").length,
+      upcoming: campaigns
+        .filter((item) => item.startsAt.getTime() >= now)
+        .sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime())
+        .slice(0, 5)
+        .map((item) => ({ id: item.id, name: item.name, startsAt: item.startsAt, endsAt: item.endsAt, status: item.status, updatedAt: item.updatedAt })),
+      recent: campaigns
+        .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
+        .slice(0, 8)
+        .map((item) => ({ id: item.id, name: item.name, status: item.status, lifecycle: lifecycle(item.campaign), itemCount: item.itemCount, updatedAt: item.updatedAt })),
+    };
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ summary });
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.get("/", async (req, res, next) => {
   try {
     const brandId = req.header("x-brand-id");
@@ -155,45 +204,6 @@ router.get("/", async (req, res, next) => {
       select: { id: true, brandId: true, name: true, startsAt: true, endsAt: true, planJson: true, status: true, createdAt: true, updatedAt: true },
     });
 
-    router.get("/summary", async (req, res, next) => {
-      try {
-        const brandId = req.header("x-brand-id");
-        const plans = await prisma.contentPlan.findMany({
-          where: { workspaceId: req.workspace!.id, ...(brandId ? { brandId } : {}) },
-          orderBy: [{ startsAt: "asc" }, { createdAt: "desc" }],
-          select: { id: true, name: true, startsAt: true, endsAt: true, planJson: true, status: true, updatedAt: true },
-        });
-        const campaigns = plans.flatMap((plan) => {
-          const campaign = campaignFromPlan(plan.planJson);
-          if (!campaign) return [];
-          const items = isJsonObject(plan.planJson) && Array.isArray(plan.planJson.items) ? plan.planJson.items : [];
-          return [{ id: plan.id, name: plan.name, startsAt: plan.startsAt, endsAt: plan.endsAt, status: plan.status, updatedAt: plan.updatedAt, campaign, itemCount: items.length }];
-        });
-        const lifecycle = (campaign: Prisma.JsonObject) => typeof campaign.lifecycle === "string" ? campaign.lifecycle : "PLANNING";
-        const now = Date.now();
-        const summary = {
-          total: campaigns.length,
-          active: campaigns.filter((item) => ["ACTIVE", "LIVE", "SCHEDULED"].includes(item.status) || ["ACTIVE", "LIVE", "SCHEDULED"].includes(lifecycle(item.campaign))).length,
-          draft: campaigns.filter((item) => item.status === "DRAFT" || lifecycle(item.campaign) === "DRAFT" || lifecycle(item.campaign) === "PLANNING").length,
-          scheduled: campaigns.filter((item) => item.status === "SCHEDULED" || lifecycle(item.campaign) === "SCHEDULED").length,
-          completed: campaigns.filter((item) => item.status === "COMPLETED" || lifecycle(item.campaign) === "COMPLETED").length,
-          attention: campaigns.filter((item) => item.status === "IN_REVIEW" || item.status === "PAUSED" || ["REVIEW", "PAUSED"].includes(lifecycle(item.campaign))).length,
-          upcoming: campaigns
-            .filter((item) => item.startsAt.getTime() >= now)
-            .sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime())
-            .slice(0, 5)
-            .map((item) => ({ id: item.id, name: item.name, startsAt: item.startsAt, endsAt: item.endsAt, status: item.status, updatedAt: item.updatedAt })),
-          recent: campaigns
-            .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
-            .slice(0, 8)
-            .map((item) => ({ id: item.id, name: item.name, status: item.status, lifecycle: lifecycle(item.campaign), itemCount: item.itemCount, updatedAt: item.updatedAt })),
-        };
-        res.setHeader("Cache-Control", "no-store");
-        res.json({ summary });
-      } catch (error) {
-        next(error);
-      }
-    });
     const campaigns = plans.flatMap((plan) => {
       const campaign = campaignFromPlan(plan.planJson);
       if (!campaign) return [];
@@ -201,8 +211,69 @@ router.get("/", async (req, res, next) => {
       const campaignReadiness = readiness(campaign, items.length);
       return [{ ...plan, planJson: plan.planJson, campaign, readiness: campaignReadiness, itemCount: items.length }];
     });
+    const campaignIds = campaigns.map((campaign) => campaign.id);
+    const contentIdsByCampaign = new Map(campaigns.map((campaign) => {
+      const campaignContentIds = Array.isArray(campaign.campaign.contentIds)
+        ? campaign.campaign.contentIds.filter((contentId): contentId is string => typeof contentId === "string")
+        : [];
+      const planContentIds = isJsonObject(campaign.planJson) && Array.isArray(campaign.planJson.items)
+        ? campaign.planJson.items.flatMap((item) => isJsonObject(item) && typeof item.contentId === "string" ? [item.contentId] : [])
+        : [];
+      return [campaign.id, [...new Set([...campaignContentIds, ...planContentIds])]];
+    }));
+    const previewContentIds = [...new Set([...contentIdsByCampaign.values()].flatMap((contentIds) => contentIds.slice(0, 3)))];
+    const tenantPrisma = prisma as unknown as TenantPrismaClient;
+    const [postRows, previewDesigns] = await Promise.all([
+      campaignIds.length
+        ? tenantPrisma.post.findMany({
+            where: { workspaceId: req.workspace!.id, campaignId: { in: campaignIds } },
+            select: {
+              campaignId: true,
+              status: true,
+              scheduledAt: true,
+              targets: { select: { status: true, publishedAt: true } },
+              approvals: { select: { status: true } },
+            },
+          })
+        : Promise.resolve([]),
+      previewContentIds.length
+        ? prisma.design.findMany({
+            where: {
+              workspaceId: req.workspace!.id,
+              OR: previewContentIds.map((contentId) => ({
+                designJson: { path: "$.generatedContentId", equals: contentId },
+              })),
+            },
+            orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
+            select: { previewUrl: true, designJson: true },
+          })
+        : Promise.resolve([]),
+    ]);
+    const postCounts = new Map(campaignIds.map((id) => [id, { published: 0, scheduled: 0, awaitingApproval: 0 }]));
+    for (const post of postRows) {
+      if (!post.campaignId) continue;
+      const counts = postCounts.get(post.campaignId);
+      if (!counts) continue;
+      const published = post.status === "PUBLISHED" || post.targets.some((target) => target.status === "PUBLISHED" || target.publishedAt !== null);
+      if (published) counts.published += 1;
+      else if (post.approvals.some((approval) => approval.status === "PENDING")) counts.awaitingApproval += 1;
+      else if (post.status === "SCHEDULED" && post.scheduledAt) counts.scheduled += 1;
+    }
+    const previewByContentId = new Map<string, string>();
+    for (const design of previewDesigns) {
+      if (!design.previewUrl || !isJsonObject(design.designJson) || typeof design.designJson.generatedContentId !== "string") continue;
+      if (!previewByContentId.has(design.designJson.generatedContentId)) {
+        previewByContentId.set(design.designJson.generatedContentId, design.previewUrl);
+      }
+    }
     res.setHeader("Cache-Control", "no-store");
-    res.json({ campaigns });
+    res.json({
+      campaigns: campaigns.map((campaign) => ({
+        ...campaign,
+        coverPreviewUrl: contentIdsByCampaign.get(campaign.id)?.map((contentId) => previewByContentId.get(contentId)).find((previewUrl) => Boolean(previewUrl)) ?? null,
+        postCounts: postCounts.get(campaign.id) ?? { published: 0, scheduled: 0, awaitingApproval: 0 },
+      })),
+    });
   } catch (error) {
     next(error);
   }

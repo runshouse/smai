@@ -51,28 +51,35 @@ export function CustomAiArtworkClient() {
   const [reference, setReference] = useState<File | null>(null);
   const [configured, setConfigured] = useState<boolean | null>(null);
   const [photoAvailable, setPhotoAvailable] = useState(false);
-  const [photoMode, setPhotoMode] = useState(false);
+  const [photoMode, setPhotoMode] = useState(true);
   const [provider, setProvider] = useState("");
   const [generating, setGenerating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
+  const [designs, setDesigns] = useState<GeneratedDesign[]>([]);
   const [design, setDesign] = useState<GeneratedDesign | null>(null);
 
   useEffect(() => {
     apiRequest<{ configured: boolean; provider: string; photorealisticAvailable: boolean }>("/api/designs/image-generation-status")
-      .then((status) => { setConfigured(status.configured); setProvider(status.provider); setPhotoAvailable(status.photorealisticAvailable); })
+      .then((status) => {
+        setConfigured(status.configured);
+        setProvider(status.provider);
+        setPhotoAvailable(status.photorealisticAvailable);
+        if (!status.photorealisticAvailable) setPhotoMode(false);
+      })
       .catch(() => setConfigured(null));
   }, []);
 
   async function generate(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setGenerating(true); setError(""); setDesign(null); setSaved(false);
+    event.preventDefault(); setGenerating(true); setError(""); setDesigns([]); setDesign(null); setSaved(false);
     try {
       const referenceImage = reference ? await prepareReference(reference) : undefined;
-      const response = await apiRequest<{ design: GeneratedDesign }>("/api/designs/generate", {
+      const response = await apiRequest<{ designs: GeneratedDesign[] }>("/api/designs/generate", {
         method: "POST", body: JSON.stringify({ prompt, format, layout: layout.toLocaleLowerCase().replaceAll(" ", "-"), photorealistic: photoMode, ...(referenceImage ? { referenceImage } : {}) }),
-      });
-      setDesign(response.design);
+      }, { timeoutMs: 300_000 });
+      setDesigns(response.designs);
+      setDesign(response.designs[0] ?? null);
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Could not create this artwork. Try a more specific brief.";
       const quota = cause instanceof ApiError && cause.status === 429;
@@ -109,7 +116,19 @@ export function CustomAiArtworkClient() {
         {configured === false && <p className="ai-artwork-error" role="status">Image generation needs CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN or GROQ_API_KEY in API configuration.</p>}
         {error && <p className="ai-artwork-error" role="alert">{error}</p>}
       </form>
-        {design && <article className="ai-artwork-result"><div className="ai-artwork-result-preview"><Image src={design.previewUrl} alt={`AI-generated ${design.format} design: ${design.title}`} width={720} height={920} unoptimized /></div><div><p className="eyebrow">YOUR NEW DESIGN</p><h3>{design.title}</h3><p>Saved in Gallery and Designs.</p><div className="ai-artwork-result-actions"><Link className="button button-outline" href="/dashboard/designs">Edit design <ArrowRight size={15} /></Link><button type="button" className="button button-gold" disabled={saving || saved} onClick={() => void saveDraft()}>{saving ? "Saving…" : saved ? "Draft saved" : "Save as draft"}</button></div></div></article>}
+        {design && <article className="ai-artwork-result">
+          <div className="ai-artwork-result-preview"><Image src={design.previewUrl} alt={`AI-generated ${design.format} design: ${design.title}`} width={720} height={920} unoptimized /></div>
+          <div>
+            <p className="eyebrow">CHOOSE A DESIGN</p><h3>{design.title}</h3><p>Three compositions are saved in Gallery and Designs. Select one to edit or save as a draft.</p>
+            <div className="ai-artwork-variant-list" role="group" aria-label="Generated design options">
+              {designs.map((option, index) => <button key={option.id} type="button" aria-pressed={option.id === design.id} onClick={() => { setDesign(option); setSaved(false); }}>
+                <Image src={option.previewUrl} alt="" width={100} height={100} unoptimized />
+                <span>Option {index + 1}</span>
+              </button>)}
+            </div>
+            <div className="ai-artwork-result-actions"><Link className="button button-outline" href="/dashboard/designs">Edit design <ArrowRight size={15} /></Link><button type="button" className="button button-gold" disabled={saving || saved} onClick={() => void saveDraft()}>{saving ? "Saving…" : saved ? "Draft saved" : "Save as draft"}</button></div>
+          </div>
+        </article>}
     </section>
   );
 }

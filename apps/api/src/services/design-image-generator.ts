@@ -2,6 +2,7 @@ import { z } from "zod";
 import { cloudflareChatCompletion, cloudflareImageGeneration } from "./cloudflare-ai.js";
 import {
   designDocumentVersion,
+  getReadableDesignTextColor,
   getDesignPageSize,
   parseDesignDocument,
   type DesignDocument,
@@ -83,65 +84,83 @@ export function buildImageDesignPrompt(input: {
     sparkle: "A restrained celebratory composition with small bright accents and a clear focal subject.",
     radiant: "A radiant hero composition with a single central subject, soft light, and controlled visual energy.",
   };
+  const photoFirst = Boolean(input.photoFirst);
   return [
-    `Create original, polished ${input.format.replaceAll("-", " ")} campaign artwork for ${input.brandName}.`,
-    `The user’s visual direction is authoritative: ${input.prompt}`,
-    `Use the brand palette as a guide where it fits: ${input.colors.slice(0, 5).join(", ") || "choose a considered palette"}.`,
-    ...(input.layout && layoutDirection[input.layout] ? [`Visual composition: ${layoutDirection[input.layout]}`] : []),
-    ...(input.brandContext?.length ? [`Brand context: ${input.brandContext.join("; ")}.`] : []),
+    photoFirst
+      ? `Create one photorealistic source photograph for a ${input.format.replaceAll("-", " ")}. This is photography to be placed into a design, not a finished graphic, poster, collage, or text layout.`
+      : `Create original ${input.format.replaceAll("-", " ")} campaign artwork. Brand identity: ${input.brandName}; do not infer the subject from the name.`,
+    `Compose for a ${imageAspectRatio(input.format)} canvas. Keep the primary subject centered and inside a safe crop area.`,
+    ...(!photoFirst ? [`Use the brand palette as a guide where it fits: ${input.colors.slice(0, 5).join(", ") || "choose a considered palette"}.`] : []),
+    ...(!photoFirst && input.layout && layoutDirection[input.layout] ? [`Visual composition: ${layoutDirection[input.layout]}`] : []),
+    ...(!photoFirst && input.brandContext?.length ? ["Use the brand profile only for subtle styling; do not treat it as the subject or override the user brief."] : []),
     input.referenceImage
       ? "Use the attached image as a style and composition reference only. Create a new original image; do not reproduce its brand, wording, people, or exact artwork."
       : "",
-    isBrochure
+    !photoFirst && isBrochure
       ? "Compose a landscape tri-fold brochure cover image with a clear main focal subject and breathing room for editable typography."
-      : "Compose a strong focal image with intentional negative space for editable headline and supporting copy; follow the requested format’s natural composition.",
-    input.photoFirst
-      ? "Create photorealistic commercial photography, not an illustration: show the relevant real product, place, people, or service in action with believable materials, natural lighting, and a clear focal subject. Match the business category and campaign context. Leave calm negative space for editable copy."
+      : photoFirst
+        ? "Create a believable real-world commercial photograph with natural colors and light, realistic skin texture and anatomy, and crisp subject detail. Avoid illustration, CGI, 3D rendering, plastic skin, heavy color filters, and artificial graphic backgrounds. Keep the main subject large and centered for a tight crop."
+        : "Compose a strong focal image with intentional negative space for editable headline and supporting copy; follow the requested format’s natural composition.",
+    photoFirst
+      ? "Show the exact people, objects, action, and setting requested. Do not substitute a generic product shot or different business scene. Do not tint the photograph with brand colors; editable branding is added separately."
       : "Aim for premium commercial art direction: dimensional objects or photorealistic product imagery when appropriate, believable materials, layered depth, natural lighting, nuanced shadows, and a refined editorial finish. Avoid generic rows of circles, boxes, and stock template geometry.",
-    "Do not render ordinary words, headlines, body copy, or watermarks into the image; the app places crisp editable typography on top. Include recognizable logos, social platform marks, or specific symbols only when the user explicitly asks for them. Preserve the exact requested subject matter and visual details.",
+    "The user brief overrides brand assumptions and composition presets. Do not add unrequested words, logos, or watermarks. If the brief asks for visible screen content, signage, or labels, render that requested content as part of the scene; the app adds separate editable campaign copy.",
+    `Required scene, subject, and action (depict these exactly as the main focal point): ${input.prompt}`,
   ].filter(Boolean).join("\n\n");
 }
 
-function parseGeneratedCopy(value: string, prompt: string): DesignCopy {
-  const jsonText = value.match(/\{[\s\S]*\}/)?.[0];
-  let parsed: Record<string, unknown> = {};
-  if (jsonText) {
-    try {
-      const candidate: unknown = JSON.parse(jsonText);
-      if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) parsed = candidate as Record<string, unknown>;
-    } catch { /* the fallback copy keeps an image generation useful if the text part is malformed */ }
+function parseGeneratedCopy(value: string, requiresSections = true, allowBlankTextFallback = false): DesignCopy {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value.match(/\{[\s\S]*\}/)?.[0] ?? "");
+  } catch (error) {
+    throw new Error("The artwork provider returned invalid copy JSON. Retry the design.", { cause: error });
   }
-  const normalizeText = (input: unknown, fallback: string, maxLength: number) => {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("The artwork provider did not return copy for this design. Retry the design.");
+  }
+  const envelope = parsed as Record<string, unknown>;
+  const source = [envelope.copy, envelope.design, envelope.output]
+    .find((value): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value))
+    ?? envelope;
+  const returnedFields = Object.keys(source).filter((key) => /^[\w-]{1,40}$/.test(key)).slice(0, 10).join(", ");
+  const normalizeText = (input: unknown, field: string, maxLength: number, fallback?: string) => {
     const text = typeof input === "string" ? input.trim().replace(/\s+/g, " ") : "";
-    const value = text.length >= 2 ? text : fallback;
-    if (value.length <= maxLength) return value;
-    const truncated = value.slice(0, maxLength - 1);
+    if (text.length < 2) {
+      if (allowBlankTextFallback && fallback) {
+        console.warn("Artwork copy provider returned an empty text field; using editable fallback copy.", { field });
+        return fallback;
+      }
+      throw new Error(`The artwork provider omitted ${field}${returnedFields ? ` (returned fields: ${returnedFields})` : ""}. Retry the design.`);
+    }
+    if (text.length <= maxLength) return text;
+    const truncated = text.slice(0, maxLength - 1);
     const wordBoundary = truncated.lastIndexOf(" ");
     return `${truncated.slice(0, wordBoundary > maxLength * 0.75 ? wordBoundary : truncated.length).trimEnd()}…`;
   };
-  const fallbackSections: DesignCopy["sections"] = [
-    { title: "Made for your audience", body: "A thoughtful approach shaped around the people you serve." },
-    { title: "Clear next steps", body: "Practical ideas that make it easy to move forward." },
-    { title: "Built with care", body: "A dedicated team focused on useful, lasting results." },
-    { title: "A better experience", body: "Every detail works together to make a stronger impression." },
-    { title: "Progress you can see", body: "Meaningful work, measured against the goals that matter." },
-    { title: "Let’s get started", body: "Tell us what you want to achieve and we’ll plan the next step." },
-  ];
-  const sourceSections = Array.isArray(parsed.sections) ? parsed.sections : [];
-  const sections = fallbackSections.map((fallback, index) => {
-    const item = sourceSections[index];
-    if (!item || typeof item !== "object" || Array.isArray(item)) return fallback;
-    const section = item as Record<string, unknown>;
-    return {
-      title: normalizeText(section.title, fallback.title, 70),
-      body: normalizeText(section.body, fallback.body, 220),
-    };
-  });
-  const firstSentence = prompt.trim().split(/[.!?\n]/)[0]?.trim() || "A fresh idea, beautifully brought to life";
+  const firstNonEmptyText = (...values: unknown[]) =>
+    values.find((value): value is string => typeof value === "string" && value.trim().length >= 2);
+  let sections: DesignCopy["sections"] = [];
+  if (requiresSections) {
+    const sourceSections = source.sections ?? source.contentSections ?? source.content_sections;
+    if (!Array.isArray(sourceSections) || sourceSections.length !== 6) {
+      throw new Error("The artwork provider must return six specific content sections. Retry the design.");
+    }
+    sections = sourceSections.map((item, index) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        throw new Error(`The artwork provider returned an invalid section ${index + 1}. Retry the design.`);
+      }
+      const section = item as Record<string, unknown>;
+      return {
+        title: normalizeText(section.title, `section ${index + 1} title`, 70),
+        body: normalizeText(section.body, `section ${index + 1} body`, 220),
+      };
+    });
+  }
   return {
-    headline: normalizeText(parsed.headline, firstSentence, 70),
-    supportingLine: normalizeText(parsed.supportingLine, "Thoughtful ideas, brought to life.", 110),
-    callToAction: normalizeText(parsed.callToAction, "Discover more", 32),
+    headline: normalizeText(firstNonEmptyText(source.headline, source.title, source.heading), "headline", 70, "A story worth sharing"),
+    supportingLine: normalizeText(firstNonEmptyText(source.supportingLine, source.supporting_line, source.subtitle, source.description), "supporting line", 110, "Thoughtful creative for your audience"),
+    callToAction: normalizeText(firstNonEmptyText(source.callToAction, source.call_to_action, source.cta), "call to action", 32, "Learn more"),
     sections,
   };
 }
@@ -179,6 +198,7 @@ export async function generateGroqSvgDesign(input: {
   model: string;
   prompt: string;
   format: ImageDesignFormat;
+  layout?: string;
   brandName: string;
   brandContext?: string[];
   colors: string[];
@@ -188,6 +208,7 @@ export async function generateGroqSvgDesign(input: {
   const userText = [
     `Create premium ${input.format.replaceAll("-", " ")} vector artwork for ${input.brandName}. Canvas: ${size.width} by ${size.height}.`,
     `Follow this visual brief exactly: ${input.prompt}`,
+    ...(input.layout ? [`Visual composition: ${input.layout}.`] : []),
     `Brand palette: ${input.colors.slice(0, 5).join(", ") || "choose a cohesive professional palette"}.`,
     ...(input.brandContext?.length ? [`Brand context: ${input.brandContext.join("; ")}.`] : []),
     "Create rich, full-bleed SVG illustration with a clear hero subject, deliberate composition, layered depth, gradients, soft shadows, highlights, and refined detail. Favor illustrative 3D depth through SVG gradients and lighting. Avoid generic tile grids and rows of circles.",
@@ -232,7 +253,7 @@ export async function generateGroqSvgDesign(input: {
     throw new Error("Groq could not return a valid vector design. Try again with a simpler visual brief.");
   }
   if (typeof parsed.svg !== "string") throw new Error("Groq did not return vector artwork. Try again with a simpler visual brief.");
-  const copy = parseGeneratedCopy(text, input.prompt);
+  const copy = parseGeneratedCopy(text);
   return {
     image: sanitizeGroqArtworkSvg(parsed.svg, input.format),
     mimeType: "image/svg+xml",
@@ -241,15 +262,17 @@ export async function generateGroqSvgDesign(input: {
   };
 }
 
-const generatedCopySchema = z.object({
-  headline: z.string().trim().min(2).max(70),
-  supportingLine: z.string().trim().min(2).max(110),
-  callToAction: z.string().trim().min(2).max(32),
-  sections: z.array(z.object({
-    title: z.string().trim().min(2).max(70),
-    body: z.string().trim().min(2).max(220),
-  }).strict()).length(6),
-}).strict();
+function generatedCopySchema(sectionCount: number) {
+  return z.object({
+    headline: z.string().trim().min(2).max(70),
+    supportingLine: z.string().trim().min(2).max(110),
+    callToAction: z.string().trim().min(2).max(32),
+    sections: z.array(z.object({
+      title: z.string().trim().min(2).max(70),
+      body: z.string().trim().min(2).max(220),
+    }).strict()).length(sectionCount),
+  }).strict();
+}
 
 export async function generateCloudflareArtworkImage(input: {
   accountId: string;
@@ -257,6 +280,7 @@ export async function generateCloudflareArtworkImage(input: {
   model: string;
   prompt: string;
   format: ImageDesignFormat;
+  layout?: string;
   photoFirst?: boolean;
   brandName: string;
   brandContext?: string[];
@@ -267,7 +291,7 @@ export async function generateCloudflareArtworkImage(input: {
     apiToken: input.apiToken,
     model: input.model,
     prompt: buildImageDesignPrompt(input),
-    steps: 4,
+    steps: input.photoFirst ? 8 : 4,
   });
 }
 
@@ -294,31 +318,54 @@ export async function generateCloudflareImageDesign(input: {
     prompt: buildImageDesignPrompt(input),
     ...(input.referenceImage
       ? { imageBase64: input.referenceImage.data, strength: 0.65, numSteps: 20, ...artworkCanvasSize(input.format) }
-      : { steps: 4 }),
+      : { steps: input.photoFirst ? 8 : 4 }),
   });
-  const text = await cloudflareChatCompletion({
-    accountId: input.accountId,
-    apiToken: input.apiToken,
-    model: input.textModel,
-    messages: [
-      { role: "system", content: "Return only valid JSON with headline, supportingLine, callToAction, and six concise sections. Limit headline to 70 characters, supportingLine to 110, callToAction to 32, each section title to 70, and each section body to 180. Keep the graphic copy concise, specific to the user brief and brand, and separate from any full caption. Do not place copy inside the generated image." },
-      { role: "user", content: `${buildImageDesignPrompt(input)}\n\nReturn one JSON object with the keys headline, supportingLine, callToAction, and sections. Each section must contain title and body and obey the stated character limits.` },
-    ],
-    responseFormat: { type: "json_object" },
-    temperature: 0.7,
-    maxTokens: 2048,
-    timeoutMs: 60_000,
-  });
-  let parsedCopy: unknown;
-  try {
-    parsedCopy = JSON.parse(text);
-  } catch (error) {
-    throw new Error("Cloudflare Workers AI returned invalid artwork copy JSON.", { cause: error });
+  const requiresSections = input.format === "carousel" || input.format === "brochure";
+  const sectionCount = requiresSections ? 6 : 0;
+  const sectionInstruction = requiresSections
+    ? "Include exactly six concise sections, each with a title and body."
+    : "Do not include sections; this format only needs the headline, supporting line, and call to action.";
+  const copyMessages = [
+    { role: "system" as const, content: `Write editable graphic copy based on the user's brief. The brief is the primary source of content; brand identity is secondary and must not turn a scene description into an unrelated promotion. Do not invent products, offers, or factual claims. Every required text field must be a non-empty string; if the brief only describes a visual scene, write concise, neutral copy that complements that scene instead of leaving fields blank. Return only valid JSON with headline, supportingLine, callToAction${requiresSections ? ", and sections" : ""}. ${sectionInstruction} Limit headline to 70 characters, supportingLine to 110, callToAction to 32, each section title to 70, and each section body to 180. Do not place copy inside the generated image.` },
+    { role: "user" as const, content: `User brief (primary source): ${input.prompt}\nBrand name (identity only; do not use it to infer products or claims): ${input.brandName}\nDesign format: ${input.format.replaceAll("-", " ")}\n\nReturn one JSON object with headline, supportingLine, callToAction${requiresSections ? ", and sections (six objects, each with title and body)" : ""}. None of these fields may be blank or null. The headline and supporting line must reflect the user's brief, not generic brand advertising. If the brief describes only a scene, write neutral copy inspired by it without inventing claims. Follow the character limits exactly.` },
+  ];
+  let copy: DesignCopy | undefined;
+  let previousResponse: string | undefined;
+  let previousValidationError: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const messages = attempt === 0 || !previousResponse
+      ? copyMessages
+      : [
+          ...copyMessages,
+          { role: "assistant" as const, content: previousResponse },
+          {
+            role: "user" as const,
+            content: `The previous response did not satisfy the required copy format: ${previousValidationError instanceof Error ? previousValidationError.message : "invalid JSON"}. Correct it and return only one complete JSON object. Every required text field must contain a non-empty string; if a field was blank, write concise neutral copy based on the user's brief. Include all required fields${requiresSections ? " and exactly six valid sections" : ""}.`,
+          },
+        ];
+    const text = await cloudflareChatCompletion({
+      accountId: input.accountId,
+      apiToken: input.apiToken,
+      model: input.textModel,
+      messages,
+      responseFormat: { type: "json_object" },
+      temperature: 0.7,
+      maxTokens: 2048,
+      timeoutMs: 60_000,
+    });
+    try {
+      copy = generatedCopySchema(sectionCount).parse(parseGeneratedCopy(text, requiresSections, attempt === 1));
+      break;
+    } catch (error) {
+      previousResponse = text;
+      previousValidationError = error;
+    }
   }
+  if (!copy) throw new Error("Cloudflare Workers AI returned invalid artwork copy after one correction attempt.", { cause: previousValidationError });
   return {
     image,
     mimeType: "image/jpeg",
-    copy: generatedCopySchema.parse(parseGeneratedCopy(JSON.stringify(parsedCopy), input.prompt)),
+    copy,
     model: imageModel,
   };
 }
@@ -353,7 +400,7 @@ function makeFlyerPage(input: { id: string; size: { width: number; height: numbe
   });
   const text = (id: string, value: string, x: number, y: number, w: number, h: number, fontSize: number, color: string, weight = 650): DesignLayer =>
     textLayer(id, value, x, y, w, h, fontSize, { color, weight, fontFamily: id.includes("headline") ? input.fonts[0] : input.fonts[1] });
-  const button = (y: number, color: string, foreground = "#FFFFFF"): DesignLayer[] => [
+  const button = (y: number, color: string, foreground = getReadableDesignTextColor(color, "#FFFFFF")): DesignLayer[] => [
     textPanel("cta-panel", width * 0.075, y, width * 0.54, height * 0.065, color, 1),
     text("call-to-action", input.copy.callToAction, width * 0.1, y + height * 0.015, width * 0.49, height * 0.04, Math.max(18, width * 0.022), foreground, 800),
   ];
@@ -377,15 +424,17 @@ function makeFlyerPage(input: { id: string; size: { width: number; height: numbe
     };
   }
   if (layout === "split") {
+    const splitPaper = getReadableDesignTextColor(paper, "#FFFFFF") === "#FFFFFF" ? "#F5F3EE" : paper;
+    const splitInk = getReadableDesignTextColor(splitPaper, ink);
     return {
       id: `${input.id}-page-1`, name: "Split editorial", role: "cover", width, height,
-      background: { type: "color", color: paper },
+      background: { type: "color", color: splitPaper },
       layers: [
         image("ai-artwork", width * 0.55, 0, width * 0.45, height),
         { id: "split-accent", type: "shape", shape: "rectangle", x: 0, y: height * 0.08, width: width * 0.025, height: height * 0.84, fill: accent },
-        text("brand-name", input.brandName.toLocaleUpperCase(), width * 0.075, height * 0.1, width * 0.43, height * 0.045, Math.max(17, width * 0.021), ink, 750),
-        text("headline", input.copy.headline, width * 0.075, height * 0.25, width * 0.42, height * 0.26, Math.max(38, width * 0.064), ink, 800),
-        text("supporting-line", input.copy.supportingLine, width * 0.075, height * 0.57, width * 0.41, height * 0.15, Math.max(18, width * 0.025), ink, 450),
+        text("brand-name", input.brandName.toLocaleUpperCase(), width * 0.075, height * 0.1, width * 0.43, height * 0.045, Math.max(17, width * 0.021), getReadableDesignTextColor(splitPaper, accent), 750),
+        text("headline", input.copy.headline, width * 0.075, height * 0.25, width * 0.42, height * 0.26, Math.max(38, width * 0.064), splitInk, 800),
+        text("supporting-line", input.copy.supportingLine, width * 0.075, height * 0.57, width * 0.41, height * 0.15, Math.max(18, width * 0.025), splitInk, 450),
         ...button(height * 0.8, accent),
       ],
     };
@@ -564,34 +613,60 @@ function makeBrochurePages(input: { id: string; dataUrl: string; brandName: stri
   return [front, inside];
 }
 
-function makeCarouselPages(input: { id: string; dataUrl: string; brandName: string; colors: string[]; fonts: string[]; copy: DesignCopy; layout?: string }): DesignPage[] {
+function makeCarouselPages(input: {
+  id: string;
+  dataUrl: string;
+  carouselImageData: Buffer[];
+  pageCount: number;
+  brandName: string;
+  colors: string[];
+  fonts: string[];
+  copy: DesignCopy;
+  layout?: string;
+}): DesignPage[] {
   const width = 1080;
   const height = 1080;
   const cover = makeFlyerPage({
     id: `${input.id}-cover`, size: { width, height }, dataUrl: input.dataUrl, brandName: input.brandName,
     colors: input.colors, fonts: input.fonts, copy: input.copy, format: "carousel", layout: input.layout,
   });
-  const slides = input.copy.sections.slice(0, 6).map((section, index): DesignPage => {
+  const sections = input.copy.sections.slice(0, input.pageCount - 1);
+  const slides = sections.map((section, index): DesignPage => {
     const dark = index % 2 === 0;
     const background = dark ? input.colors[0] ?? "#102642" : input.colors[2] ?? "#F4F0E8";
     const foreground = dark ? "#FFFFFF" : "#18283D";
     const accent = input.colors[1] ?? "#3298ED";
-    const imageWidth = width * 0.37;
+    const imageData = input.carouselImageData[index]!;
+    const imageSrc = `data:image/webp;base64,${imageData.toString("base64")}`;
+    const pageNumber = index + 2;
+    const imagePositions = [
+      { x: width * 0.64, y: 0, width: width * 0.36, height },
+      { x: width * 0.08, y: height * 0.56, width: width * 0.84, height: height * 0.32 },
+      { x: 0, y: height * 0.18, width: width * 0.43, height: height * 0.58 },
+      { x: width * 0.53, y: height * 0.12, width: width * 0.39, height: height * 0.56 },
+      { x: width * 0.08, y: height * 0.1, width: width * 0.84, height: height * 0.42 },
+    ] as const;
+    const composition = index % imagePositions.length;
+    const placement = imagePositions[composition]!;
+    const imageId = `slide-${pageNumber}-image`;
+    const image = { ...imageLayer(imageId, imageSrc, placement.width, placement.height), x: placement.x, y: placement.y };
+    const textX = composition === 2 ? width * 0.51 : width * 0.075;
+    const textY = composition === 1 ? height * 0.1 : composition === 4 ? height * 0.58 : height * 0.25;
+    const textWidth = composition === 2 ? width * 0.41 : composition === 4 ? width * 0.84 : width * 0.53;
     return {
-      id: `${input.id}-slide-${index + 2}`,
-      name: `Slide ${index + 2}`,
-      role: index === input.copy.sections.length - 1 ? "closing" : "content",
+      id: `${input.id}-slide-${pageNumber}`,
+      name: `Slide ${pageNumber}`,
+      role: index === sections.length - 1 ? "closing" : "content",
       width,
       height,
       background: { type: "color", color: background },
       layers: [
-        { ...imageLayer(`slide-${index + 2}-image`, input.dataUrl, imageWidth, height), x: width - imageWidth, width: imageWidth },
-        { id: `slide-${index + 2}-image-tint`, type: "shape", shape: "rectangle", x: width - imageWidth, y: 0, width: imageWidth, height, fill: accent, opacity: 0.12 },
-        { id: `slide-${index + 2}-brand`, type: "text", x: width * 0.075, y: height * 0.075, width: width * 0.76, height: height * 0.045, text: input.brandName.toLocaleUpperCase(), fontFamily: input.fonts[1], fontSize: 23, fontWeight: 750, color: foreground, letterSpacing: 3 },
-        { id: `slide-${index + 2}-accent`, type: "shape", shape: "rectangle", x: width * 0.075, y: height * 0.19, width: width * 0.11, height: 8, fill: accent },
-        { id: `slide-${index + 2}-heading`, type: "text", x: width * 0.075, y: height * 0.25, width: width * 0.53, height: height * 0.22, text: section.title, fontFamily: input.fonts[0] || "Inter, sans-serif", fontSize: 62, fontWeight: 800, color: foreground, lineHeight: 1.08 },
-        { id: `slide-${index + 2}-body`, type: "text", x: width * 0.075, y: height * 0.51, width: width * 0.51, height: height * 0.25, text: section.body, fontFamily: input.fonts[1], fontSize: 28, fontWeight: 450, color: foreground, lineHeight: 1.35 },
-        { id: `slide-${index + 2}-number`, type: "text", x: width * 0.075, y: height * 0.89, width: width * 0.5, height: height * 0.04, text: `${String(index + 2).padStart(2, "0")}  /  ${String(input.copy.sections.length + 1).padStart(2, "0")}`, fontFamily: input.fonts[1], fontSize: 20, fontWeight: 700, color: foreground },
+        image,
+        { id: `slide-${pageNumber}-image-tint`, type: "shape", shape: "rectangle", ...placement, fill: accent, opacity: 0.08 },
+        { id: `slide-${pageNumber}-accent`, type: "shape", shape: "rectangle", x: textX, y: textY - height * 0.06, width: width * 0.11, height: 8, fill: accent },
+        { id: `slide-${pageNumber}-heading`, type: "text", x: textX, y: textY, width: textWidth, height: height * 0.22, text: section.title, fontFamily: input.fonts[0] || "Inter, sans-serif", fontSize: 62, fontWeight: 800, color: foreground, lineHeight: 1.08 },
+        { id: `slide-${pageNumber}-body`, type: "text", x: textX, y: textY + height * 0.26, width: textWidth, height: height * (composition === 4 ? 0.11 : 0.2), text: section.body, fontFamily: input.fonts[1], fontSize: 28, fontWeight: 450, color: foreground, lineHeight: 1.35 },
+        { id: `slide-${pageNumber}-number`, type: "text", x: width * 0.075, y: height * 0.92, width: width * 0.5, height: height * 0.035, text: `${String(pageNumber).padStart(2, "0")}  /  ${String(input.pageCount).padStart(2, "0")}`, fontFamily: input.fonts[1], fontSize: 20, fontWeight: 700, color: foreground },
       ],
     };
   });
@@ -608,6 +683,8 @@ export function createAiDesignDocument(input: {
   colors: string[];
   fonts: string[];
   imageData: Buffer;
+  carouselImageData?: Buffer[];
+  carouselPageCount?: number;
   copy: DesignCopy;
   prompt: string;
   model: string;
@@ -622,23 +699,40 @@ export function createAiDesignDocument(input: {
   ];
   const dataUrl = `data:image/webp;base64,${input.imageData.toString("base64")}`;
   const size = input.format === "brochure" ? { width: 3300, height: 2550 } : getDesignPageSize(input.format);
+  const pageCount = Math.min(10, Math.max(2, input.carouselPageCount ?? 6));
+  if (input.format === "carousel" && (input.carouselImageData?.length ?? 0) < pageCount - 1) {
+    throw new Error("Every carousel slide needs its own generated image. Regenerate the carousel artwork.");
+  }
+  if (input.format === "carousel" && input.copy.sections.length < pageCount - 1) {
+    throw new Error(`The carousel needs ${pageCount - 1} specific content sections after its cover.`);
+  }
   const pages = input.format === "brochure"
     ? makeBrochurePages({ id: input.id, dataUrl, brandName: input.brandName, colors: finalPalette, fonts: input.fonts, copy: input.copy })
     : input.format === "carousel"
-      ? makeCarouselPages({ id: input.id, dataUrl, brandName: input.brandName, colors: finalPalette, fonts: input.fonts, copy: input.copy, layout: input.layout })
+      ? makeCarouselPages({
+          id: input.id,
+          dataUrl,
+          carouselImageData: input.carouselImageData!.slice(0, pageCount - 1),
+          pageCount,
+          brandName: input.brandName,
+          colors: finalPalette,
+          fonts: input.fonts,
+          copy: input.copy,
+          layout: input.layout,
+        })
       : [makeFlyerPage({ id: input.id, size, dataUrl, brandName: input.brandName, colors: finalPalette, fonts: input.fonts, copy: input.copy, format: input.format, layout: input.layout })];
   const finalPages = input.logoSrc
     ? pages.map((page) => ({
         ...page,
         layers: [
-          ...page.layers,
+          ...page.layers.filter((layer) => layer.type !== "text" || !/brand/i.test(layer.id)),
           {
             id: `brand-logo-${page.id}`,
             type: "image" as const,
-            x: page.width * 0.075,
-            y: page.height * 0.018,
-            width: page.width * 0.18,
-            height: page.height * 0.055,
+            x: page.width * 0.06,
+            y: page.height * 0.03,
+            width: page.width * 0.2,
+            height: page.height * 0.09,
             src: input.logoSrc,
             fit: "contain" as const,
           },

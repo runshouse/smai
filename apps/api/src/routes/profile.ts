@@ -513,6 +513,7 @@ router.put("/", requireWorkspaceRole("OWNER", "ADMIN"), requireWritableWorkspace
         id: true,
         timezone: true,
         profile: { select: { instagramAutopilotEnabled: true, instagramAutopilotNextRunAt: true, instagramAutopilotSettings: true } },
+        kit: { select: { logoUrl: true } },
       },
     });
     if (!brand) {
@@ -562,6 +563,12 @@ router.put("/", requireWorkspaceRole("OWNER", "ADMIN"), requireWritableWorkspace
       : null;
     if (logoAssetId && (!logoAsset || logoAsset.sizeBytes > 4n * 1024n * 1024n)) {
       res.status(400).json({ error: "Choose an image from this workspace no larger than 4 MB for the brand logo." });
+      return;
+    }
+    const updatesBrandKit = brandColors !== undefined || fonts !== undefined || logoAssetId !== undefined || templateIds !== undefined;
+    const hasSavedLogo = brand.kit?.logoUrl?.startsWith("media://") ?? false;
+    if (updatesBrandKit && !(logoAssetId !== undefined ? Boolean(logoAsset) : hasSavedLogo)) {
+      res.status(400).json({ error: "Upload and select a brand logo before saving Brand Kit changes." });
       return;
     }
     const saved = await prisma.$transaction(async (tx) => {

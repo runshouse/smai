@@ -171,6 +171,16 @@ test("Instagram media conversion accepts the generated 1080 by 1080 square previ
   assert.equal(metadata.height, 1080);
 });
 
+test("Instagram media conversion resizes larger generated SVGs to a platform-sized JPEG", async () => {
+  const image = await instagram.convertInstagramSvgToJpeg(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="2048" height="2048"><rect width="2048" height="2048" fill="#ffffff"/></svg>',
+  );
+  const metadata = await sharp(image).metadata();
+  assert.equal(metadata.format, "jpeg");
+  assert.equal(metadata.width, 1440);
+  assert.equal(metadata.height, 1440);
+});
+
 test("Instagram access tokens are encrypted and signed media links expire", () => {
   const accessToken = "private-instagram-access-token";
   const encryptedToken = instagram.encryptInstagramToken(accessToken);

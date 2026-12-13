@@ -793,6 +793,26 @@ export function createDesignDocument(input: {
         "cover",
     )];
   }
+  const finalPages = input.logoSrc
+    ? pages.map((page) => ({
+        ...page,
+        layers: [
+          ...page.layers.filter((layer) =>
+            !(layer.type === "text" && /brand/i.test(layer.id)) &&
+            !(layer.type === "image" && /brand-logo/i.test(layer.id))),
+          {
+            id: `brand-logo-${page.id}`,
+            type: "image" as const,
+            x: page.width * 0.06,
+            y: page.height * 0.03,
+            width: page.width * 0.2,
+            height: page.height * 0.09,
+            src: input.logoSrc,
+            fit: "contain" as const,
+          },
+        ],
+      }))
+    : pages;
   return parseDesignDocument({
     version: designDocumentVersion,
     id: input.id,
@@ -800,7 +820,7 @@ export function createDesignDocument(input: {
     ...(input.templateId ? { templateId: input.templateId } : {}),
     palette,
     metadata: { layout, ...(input.content?.brandName ? { brandName: input.content.brandName } : {}) },
-    pages,
+    pages: finalPages,
   });
 }
 

@@ -43,6 +43,22 @@ test("saved brand typefaces are applied to generated design headings and body co
   assert.equal(layers.find((layer) => layer.id === "supporting-copy")?.fontFamily, "Brand Text");
 });
 
+test("a supplied logo replaces duplicate brand-name text and stays anchored at top left", () => {
+  const document = createDesignDocument({
+    id: "logo-led-design",
+    title: "Seasonal update",
+    format: "post",
+    colors: ["#253746", "#C6A477", "#F8F5F0"],
+    logoSrc: "data:image/png;base64,logo",
+    content: { brandName: "Juniper House", caption: "Seasonal dishes made with care." },
+  });
+  const page = document.pages[0]!;
+  const logo = page.layers.find((layer) => layer.type === "image" && layer.id.startsWith("brand-logo-"));
+  assert.equal(page.layers.some((layer) => layer.type === "text" && /brand/i.test(layer.id)), false);
+  assert.equal(logo?.x, page.width * 0.06);
+  assert.equal(logo?.y, page.height * 0.03);
+});
+
 test("shared SVG renderer escapes text and honors the document page dimensions", () => {
   const document = createDesignDocument({
     id: "safe-design",

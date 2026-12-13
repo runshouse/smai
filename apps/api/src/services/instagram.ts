@@ -66,7 +66,8 @@ function tokenExpirySeconds(token: InstagramTokenResponse) {
 }
 
 export function convertInstagramSvgToJpeg(svg: string) {
-  return sharp(Buffer.from(svg), { limitInputPixels: 2_000_000 })
+  return sharp(Buffer.from(svg), { limitInputPixels: 25_000_000 })
+    .resize({ width: 1440, height: 1440, fit: "inside", withoutEnlargement: true })
     .flatten({ background: "#ffffff" })
     .jpeg({ quality: 90, mozjpeg: true })
     .toBuffer();
