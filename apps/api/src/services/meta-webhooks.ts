@@ -71,6 +71,7 @@ function commentEvent(
   accountId: string,
   field: string,
   value: unknown,
+  timestamp: unknown,
 ): MetaInboxWebhookEvent | null {
   const comment = record(value);
   if (!comment) return null;
@@ -83,7 +84,7 @@ function commentEvent(
   const senderId = validString(comment.sender_id) ?? validString(sender?.id);
   const text = validString(comment.message) ?? validString(comment.text);
   const mediaId = validString(comment.media_id) ?? validString(comment.post_id) ?? validString(media?.id);
-  const occurredAt = eventDate(comment.created_time ?? comment.timestamp);
+  const occurredAt = eventDate(comment.created_time ?? comment.timestamp ?? timestamp);
   if (!id || !senderId || !text || !occurredAt) return null;
   return {
     provider,
@@ -125,7 +126,7 @@ export function parseMetaInboxWebhook(value: unknown): MetaInboxWebhookEvent[] {
       for (const change of entry.changes) {
         const item = record(change);
         if (!item || typeof item.field !== "string") continue;
-        const parsed = commentEvent(provider, accountId, item.field, item.value);
+        const parsed = commentEvent(provider, accountId, item.field, item.value, entry.time);
         if (parsed) events.push(parsed);
       }
     }

@@ -36,13 +36,8 @@ type BrandProfile = {
   instagramAutopilotRuns?: AutopilotRunStatus[];
 };
 type LogoAsset = { id: string; fileName: string; mimeType: string; sizeBytes: string };
-type BrandTemplate = { id: string; name: string; format: string };
 type AutopilotRunStatus = { status: string; error: string | null; createdAt: string; completedAt: string | null };
 type WorkspaceAccess = { trialExpired: boolean; subscriptionStatus: string | null };
-const brandTemplateFormats = [
-  "post", "carousel", "story", "poster", "brochure", "flyer", "thumbnail", "video",
-  "linkedin-banner", "pinterest-pin", "facebook-cover", "business-card", "festival-greeting",
-];
 
 const initialForm = {
   industry: "",
@@ -123,8 +118,7 @@ export function OnboardingClient() {
   const [selectedLogoId, setSelectedLogoId] = useState("");
   const [logoPreviewFailed, setLogoPreviewFailed] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
-  const [availableTemplates, setAvailableTemplates] = useState<BrandTemplate[]>([]);
-  const [preferredTemplateIds, setPreferredTemplateIds] = useState<string[]>([]);
+  const preferredTemplateIds = useRef<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
@@ -171,7 +165,7 @@ export function OnboardingClient() {
         const logoId = kit?.logoUrl?.startsWith("media://") ? kit.logoUrl.slice("media://".length) : "";
         setSelectedLogoId(logoId);
         setLogoPreviewFailed(false);
-        setPreferredTemplateIds(kit?.templateIds ?? []);
+        preferredTemplateIds.current = kit?.templateIds ?? [];
         setForm({
           industry: profile?.industry ?? "",
           subIndustry: profile?.subIndustry ?? "",
@@ -197,9 +191,6 @@ export function OnboardingClient() {
             ["image/jpeg", "image/png", "image/webp"].includes(asset.mimeType) && Number(asset.sizeBytes) <= 4 * 1024 * 1024,
           )))
           .catch((requestError: unknown) => setError(requestError instanceof Error ? requestError.message : "Could not load logo images from your media library."));
-        void apiRequest<{ templates: BrandTemplate[] }>("/api/templates")
-          .then(({ templates }) => setAvailableTemplates(templates))
-          .catch((requestError: unknown) => setError(requestError instanceof Error ? requestError.message : "Could not load available brand templates."));
       })
       .catch((requestError: unknown) => {
         setError(requestError instanceof Error ? requestError.message : "Could not load your brand profile.");
@@ -291,7 +282,7 @@ export function OnboardingClient() {
           brandColors: list(form.brandColors),
           fonts: list(form.fonts),
           logoAssetId: selectedLogoId || null,
-          templateIds: preferredTemplateIds,
+          templateIds: preferredTemplateIds.current,
         }),
       });
       const strategyMessage = saved.strategyGenerationJob
@@ -462,30 +453,7 @@ export function OnboardingClient() {
             </div>
             </section>
             </div>
-            <section className="brand-template-preferences brand-kit-section">
-              <div className="brand-template-heading">
-                <strong>Preferred design templates</strong>
-              </div>
-              <div className="field-grid">
-                {brandTemplateFormats.map((format) => (
-                  <label key={format}>
-                    <span className="brand-kit-field-title">{format.replaceAll("-", " ")}</span>
-                    <CompactSelect
-                      aria-label={`${format.replaceAll("-", " ")} preferred template`}
-                      value={preferredTemplateIds.find((id) => availableTemplates.some((template) => template.id === id && template.format === format)) ?? ""}
-                      onChange={(event) => setPreferredTemplateIds((current) => [
-                        ...current.filter((id) => !availableTemplates.some((template) => template.id === id && template.format === format)),
-                        ...(event.target.value ? [event.target.value] : []),
-                      ])}
-                    >
-                      <option value="">Use the standard template</option>
-                      {availableTemplates.filter((template) => template.format === format).map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}
-                    </CompactSelect>
-                  </label>
-                ))}
-              </div>
-            </section>
-            <p className="brand-kit-help">Your brand profile guides generated copy; these colors are used as accents and palette choices in design previews. You can update them at any time.</p>
+            <p className="brand-kit-help">Your brand profile guides generated content. Brand colors are used in design previews.</p>
             {workspaceCanWrite === false && (
               <p className="profile-readonly-notice" role="status">
                 {trialExpired

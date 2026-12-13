@@ -13674,10 +13674,11 @@ html[data-theme-mode="light"] body .app-shell .dashboard-content.analytics-page 
 
 /* Brand Kit: align the identity summary and form sections on clean light surfaces. */
 html[data-theme-mode="light"] body .app-shell .onboarding-content :is(.brand-kit-overview, .brand-kit-section) {
-  border-color: var(--studio-line);
-  background: var(--studio-panel, var(--ivory-50)) !important;
+  border-color: var(--workspace-border);
+  background: var(--workspace-surface) !important;
   background-image: none !important;
   color: var(--foreground);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 4%);
 }
 html[data-theme-mode="light"] body .app-shell .onboarding-content .brand-kit-overview :is(
   .brand-kit-overview-copy > span,
@@ -13698,8 +13699,8 @@ html[data-theme-mode="light"] body .app-shell .onboarding-content .brand-kit-sec
   color: var(--studio-muted, var(--navy-600)) !important;
 }
 html[data-theme-mode="light"] body .app-shell .onboarding-content .brand-kit-section .form-section-heading > span {
-  border-color: color-mix(in srgb, var(--accent-500) 24%, white);
-  background: color-mix(in srgb, var(--accent-500) 10%, var(--studio-panel, var(--ivory-50))) !important;
+  border-color: var(--workspace-border);
+  background: color-mix(in srgb, var(--accent-500) 7%, var(--workspace-surface)) !important;
   color: var(--accent-700) !important;
 }
 html[data-theme-mode="light"] body .app-shell .onboarding-content .brand-kit-section :is(.field-grid > label, .country-field, .brand-kit-field-title) {
@@ -13709,16 +13710,29 @@ html[data-theme-mode="light"] body .app-shell .onboarding-content .brand-kit-sec
   color: var(--studio-muted, var(--navy-600));
 }
 html[data-theme-mode="light"] body .app-shell .onboarding-content .brand-kit-section .autopilot-toggle {
-  border-color: var(--studio-line);
-  background: var(--studio-panel-raised, var(--ivory-100)) !important;
+  border-color: var(--workspace-border);
+  background: var(--workspace-surface-soft) !important;
 }
 html[data-theme-mode="light"] body .app-shell .onboarding-content .brand-kit-section .autopilot-toggle :is(strong, small) {
   color: var(--studio-text, var(--foreground)) !important;
 }
 html[data-theme-mode="light"] body .app-shell .onboarding-content .brand-kit-section :is(input:not([type="checkbox"]):not([type="file"]), textarea, .compact-select-trigger) {
-  border-color: var(--studio-line);
-  background: var(--studio-panel, var(--ivory-50)) !important;
+  border-color: var(--workspace-border);
+  background: var(--workspace-surface) !important;
   color: var(--studio-text, var(--foreground)) !important;
+}
+html[data-theme-mode="light"] body .app-shell .onboarding-content .brand-kit-section .autopilot-toggle input[type="checkbox"] {
+  width: 18px;
+  min-height: 18px;
+  flex: 0 0 18px;
+  accent-color: var(--accent-600);
+}
+html[data-theme-mode="light"] body .app-shell .onboarding-content .brand-kit-section .autopilot-status-error {
+  border: 1px solid color-mix(in srgb, var(--danger) 24%, var(--workspace-border));
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: color-mix(in srgb, var(--danger) 5%, var(--workspace-surface));
+  color: var(--danger);
 }
 
 /* Saved Designs: let the artwork lead, with quiet, consistent library controls. */

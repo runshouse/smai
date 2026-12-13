@@ -83,13 +83,13 @@ test("parses Instagram comment and media IDs", () => {
     object: "instagram",
     entry: [{
       id: "ig-account",
+      time: 1_798_000_000,
       changes: [{
         field: "comments",
         value: {
           id: "comment-2",
           from: { id: "customer-3" },
           text: "link please",
-          timestamp: "2026-12-03T08:30:00Z",
           media: { id: "video-2" },
         },
       }],
@@ -99,6 +99,7 @@ test("parses Instagram comment and media IDs", () => {
   assert.equal(events.length, 1);
   assert.equal(events[0]?.commentId, "comment-2");
   assert.equal(events[0]?.mediaId, "video-2");
+  assert.equal(events[0]?.occurredAt, new Date(1_798_000_000 * 1000).toISOString());
 });
 
 test("validates Meta SHA-256 webhook signatures against configured secrets", () => {
