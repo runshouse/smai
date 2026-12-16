@@ -126,27 +126,7 @@ async function accessToken(account: {
   return decryptSocialToken(account.encryptedTokens);
 }
 
-async function linkedFacebookPage(input: {
-  workspaceId: string;
-  instagramUserId: string;
-}) {
-  const pages = await prisma.socialAccount.findMany({
-    where: { workspaceId: input.workspaceId, provider: "facebook", status: "CONNECTED" },
-    select: { id: true, providerAccountId: true, encryptedTokens: true },
-  });
-  for (const page of pages) {
-    const token = decryptSocialToken(page.encryptedTokens);
-    const url = graphUrl("facebook", encodeURIComponent(page.providerAccountId));
-    url.searchParams.set("fields", "instagram_business_account");
-    const result = await graphRequest(url, token);
-    const linked = record(result.instagram_business_account);
-    if (linked?.id === input.instagramUserId) return { pageId: page.providerAccountId, token };
-  }
-  throw new Error("Connect the Facebook Page linked to this Instagram account to send private comment replies.");
-}
-
-async function sendMessage(input: {
-  workspaceId: string;
+export async function sendInboxMessage(input: {
   account: {
     id: string;
     provider: string;
@@ -165,18 +145,9 @@ async function sendMessage(input: {
   }
 
   if (input.eventType === "COMMENT") {
-    let pageId = input.account.providerAccountId;
-    let token = await accessToken(input.account);
-    if (provider === "instagram") {
-      const page = await linkedFacebookPage({
-        workspaceId: input.workspaceId,
-        instagramUserId: input.account.providerAccountId,
-      });
-      pageId = page.pageId;
-      token = page.token;
-    }
     if (!input.commentId) throw new Error("The comment webhook did not include a comment ID.");
-    await graphRequest(graphUrl("facebook", `${encodeURIComponent(pageId)}/messages`), token, {
+    const token = await accessToken(input.account);
+    await graphRequest(graphUrl(provider, `${encodeURIComponent(input.account.providerAccountId)}/messages`), token, {
       recipient: { comment_id: input.commentId },
       message: { text: input.text },
     });
@@ -359,8 +330,7 @@ async function processEvent(event: {
     };
     if (!payload.privateReplySent) {
       try {
-        await sendMessage({
-          workspaceId: event.workspaceId,
+        await sendInboxMessage({
           account,
           eventType: "COMMENT",
           senderId: payload.senderId,
@@ -423,8 +393,7 @@ async function processEvent(event: {
   if (messageRule) {
     try {
       const replyText = buildKeywordPrivateReply(messageRule);
-      await sendMessage({
-        workspaceId: event.workspaceId,
+      await sendInboxMessage({
         account,
         eventType: "MESSAGE",
         senderId: payload.senderId,
@@ -505,8 +474,7 @@ async function processEvent(event: {
   }
 
   try {
-    await sendMessage({
-      workspaceId: event.workspaceId,
+    await sendInboxMessage({
       account,
       eventType: "MESSAGE",
       senderId: payload.senderId,
