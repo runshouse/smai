@@ -296,7 +296,7 @@ export function InboxAutomationPanel({ accountId, provider, displayName }: Inbox
           The matching app secret and <code>META_WEBHOOK_VERIFY_TOKEN</code> belong in the API environment.
         </p>
         {provider === "instagram"
-          ? <p className="inbox-automation-help">Instagram comment DMs also require the linked Facebook Page to be connected with messaging permissions. Reconnect accounts if Meta asks you to approve new permissions.</p>
+          ? <p className="inbox-automation-help">Instagram comment replies use the connected Instagram account and require Instagram comment-management permission. Reconnect the account if you granted new permissions after connecting.</p>
           : <p className="inbox-automation-help">Public Facebook comment replies require Page engagement permission. Reconnect the Page if it was connected before that permission was requested.</p>}
         {data.config.subscriptionError && <p className="form-error" role="alert">{data.config.subscriptionError}</p>}
         <div className="inbox-automation-subscribe">
